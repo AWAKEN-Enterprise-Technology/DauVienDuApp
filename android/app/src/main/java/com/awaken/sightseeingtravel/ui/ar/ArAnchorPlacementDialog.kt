@@ -40,6 +40,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.awaken.sightseeingtravel.core.model.PhotoAnchorSnapshot
 import com.awaken.sightseeingtravel.core.sensor.LocationAndOrientationTracker
+import com.awaken.sightseeingtravel.core.sensor.DeviceSpatialPose
 import com.awaken.sightseeingtravel.ui.BrandColors
 import com.google.ar.core.Plane
 import com.google.ar.core.Pose
@@ -61,7 +62,6 @@ import kotlin.math.sin
 import kotlin.math.cos
 import java.util.concurrent.atomic.AtomicReference
 
-private const val MaxArPlacementGpsAccuracyMeters = 15f
 
 data class ArAnchorPlacementResult(
     val latitude: Double,
@@ -144,11 +144,7 @@ fun ArAnchorPlacementDialog(
     title: String,
     poiLatitude: Double,
     poiLongitude: Double,
-    currentLatitude: Double,
-    currentLongitude: Double,
-    hasFreshGpsFix: Boolean,
-    gpsAccuracyMeters: Float,
-    currentAzimuthDegrees: Float,
+    spatialPose: DeviceSpatialPose,
     maxDistanceFromPoiMeters: Double,
     minDistanceFromPoiMeters: Double = 0.0,
     previewBitmap: Bitmap,
@@ -161,6 +157,11 @@ fun ArAnchorPlacementDialog(
 ) {
     val context = LocalContext.current
     val isEn = selectedLanguage.equals("en", ignoreCase = true)
+    val currentLatitude = spatialPose.latitude
+    val currentLongitude = spatialPose.longitude
+    val gpsAccuracyMeters = spatialPose.accuracyMeters
+    val gpsRequirement = if (isEn) "Wait for a live GPS fix no more than 10 seconds old with accuracy within 15 m."
+        else "Chờ mẫu GPS thực không quá 10 giây, sai số tối đa 15 m."
     val engine = rememberEngine()
     val materialLoader = rememberMaterialLoader(engine)
     val childNodes = rememberNodes()
@@ -197,6 +198,7 @@ fun ArAnchorPlacementDialog(
     var sessionError by remember { mutableStateOf<String?>(null) }
     var placementError by remember { mutableStateOf<String?>(null) }
     var isTracking by remember { mutableStateOf(false) }
+    var hasPlacementFix by remember { mutableStateOf(false) }
     var placement by remember(fixedPhotoPlacement) { mutableStateOf(fixedPhotoPlacement) }
     var placementPose by remember { mutableStateOf<Pose?>(null) }
     var appliedScale by remember { mutableFloatStateOf(Float.NaN) }
@@ -301,8 +303,13 @@ fun ArAnchorPlacementDialog(
                         onSessionUpdated = sessionUpdated@{ session, frame ->
                             isTracking = frame.camera.trackingState == TrackingState.TRACKING
                             if (photoAnchorSnapshot != null) return@sessionUpdated
+                            hasPlacementFix = spatialPose.hasArLocationFix
                             val tap = pendingTap.getAndSet(null)
-                            if (tap != null) {
+                            if (tap != null && isTracking) {
+                                if (!hasPlacementFix) {
+                                    placementError = gpsRequirement
+                                    return@sessionUpdated
+                                }
                                 val floorHit = frame.hitTest(tap.x, tap.y).firstOrNull { hit ->
                                     val plane = hit.trackable as? Plane
                                     plane != null &&
@@ -314,30 +321,24 @@ fun ArAnchorPlacementDialog(
                                     placementError = if (isEn) "No tracked horizontal surface there. Move the camera slowly and tap again." else "Chưa nhận diện được mặt phẳng tại đây. Hãy lia camera chậm rồi chạm lại."
                                     return@sessionUpdated
                                 }
-                                if (!hasFreshGpsFix || gpsAccuracyMeters > MaxArPlacementGpsAccuracyMeters || currentLatitude !in -90.0..90.0 || currentLongitude !in -180.0..180.0) {
-                                    placementError = if (isEn) "Wait for live GPS accuracy within 15 m before saving this placement." else "Cần chờ GPS thực có sai số không quá 15 m trước khi lưu vị trí."
-                                    return@sessionUpdated
-                                }
-
                                 val cameraPose = frame.camera.pose
                                 val cameraTranslation = cameraPose.translation
                                 val targetTranslation = floorHit.hitPose.translation
                                 val deltaX = targetTranslation[0] - cameraTranslation[0]
                                 val deltaZ = targetTranslation[2] - cameraTranslation[2]
-                                val forward = cameraPose.rotateVector(floatArrayOf(0f, 0f, -1f))
-                                val right = cameraPose.rotateVector(floatArrayOf(1f, 0f, 0f))
-                                val forwardLength = hypot(forward[0].toDouble(), forward[2].toDouble()).coerceAtLeast(0.001)
-                                val rightLength = hypot(right[0].toDouble(), right[2].toDouble()).coerceAtLeast(0.001)
-                                val forwardMeters = (deltaX.toDouble() * forward[0] + deltaZ.toDouble() * forward[2]) / forwardLength
-                                val rightMeters = (deltaX.toDouble() * right[0] + deltaZ.toDouble() * right[2]) / rightLength
-                                val horizontalDistance = hypot(rightMeters, forwardMeters)
-                                if (horizontalDistance < 0.4 || horizontalDistance > 50.0) {
+                                val world = spatialPose.trueCameraHeadingDegrees?.let {
+                                    ArWorldAlignment.fromCamera(cameraPose, currentLatitude, currentLongitude, it)
+                                }
+                                if (world == null) {
+                                    placementError = if (isEn) "Hold the phone upright to align the compass before placing." else "Giữ điện thoại thẳng để căn la bàn trước khi đặt."
+                                    return@sessionUpdated
+                                }
+                                val horizontalDistance = hypot(deltaX.toDouble(), deltaZ.toDouble())
+                                if (horizontalDistance !in 0.4..50.0) {
                                     placementError = if (isEn) "Choose a point 0.4 to 50 m from the camera." else "Chọn điểm cách camera từ 0,4 đến 50 m."
                                     return@sessionUpdated
                                 }
-
-                                val relativeBearing = Math.toDegrees(atan2(rightMeters, forwardMeters))
-                                val targetBearing = normalizeHeading(currentAzimuthDegrees + relativeBearing.toFloat())
+                                val targetBearing = world.bearingDegrees(deltaX, deltaZ)
                                 val (targetLatitude, targetLongitude) = destinationCoordinate(
                                     currentLatitude,
                                     currentLongitude,
@@ -373,7 +374,7 @@ fun ArAnchorPlacementDialog(
                                     elevationMeters = elevationMeters,
                                     scaleFactor = scaleFactor
                                 )
-                                val anchorPose = Pose(floorHit.hitPose.translation, cameraPose.rotationQuaternion)
+                                val anchorPose = Pose.makeTranslation(targetTranslation)
                                 placement = result
                                 placementPose = anchorPose
                                 clearPreview()
@@ -522,7 +523,11 @@ fun ArAnchorPlacementDialog(
                     }
                     if (photoAnchorSnapshot == null) {
                         Text(
-                            text = if (isEn) "GPS ±${gpsAccuracyMeters.roundToInt()} m • heading ${currentAzimuthDegrees.roundToInt()}°" else "GPS ±${gpsAccuracyMeters.roundToInt()} m • hướng ${currentAzimuthDegrees.roundToInt()}°",
+                            text = if (!hasPlacementFix) gpsRequirement else {
+                                val heading = spatialPose.trueCameraHeadingDegrees?.roundToInt() ?: "—"
+                                if (isEn) "GPS ±${gpsAccuracyMeters.roundToInt()} m • heading $heading°"
+                                else "GPS ±${gpsAccuracyMeters.roundToInt()} m • hướng $heading°"
+                            },
                             color = BrandColors.MutedText,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -532,11 +537,14 @@ fun ArAnchorPlacementDialog(
                             Text(if (isEn) "Cancel" else "Hủy")
                         }
                         Button(
-                            onClick = { placement?.let(onConfirm) },
+                            onClick = {
+                                if (photoAnchorSnapshot != null || (isTracking && spatialPose.hasArLocationFix)) {
+                                    placement?.let(onConfirm)
+                                }
+                            },
                             modifier = Modifier.weight(1.4f),
                             enabled = placement != null && placementError == null && (
-                                photoAnchorSnapshot != null || (isTracking && hasFreshGpsFix &&
-                                    gpsAccuracyMeters <= MaxArPlacementGpsAccuracyMeters)
+                                photoAnchorSnapshot != null || (isTracking && hasPlacementFix)
                                 )
                         ) {
                             Text(

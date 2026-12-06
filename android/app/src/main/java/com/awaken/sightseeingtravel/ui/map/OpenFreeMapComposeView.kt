@@ -43,8 +43,6 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
-/** Dark OpenFreeMap vector style used by the full-screen navigation experience. */
-const val OPENFREEMAP_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
 
 /** Liberty style retained by the POI coordinate picker. */
 const val OPENFREEMAP_3D_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
@@ -311,7 +309,7 @@ fun OpenFreeMapComposeView(
             modifier = Modifier.fillMaxSize(),
             factory = {
                 mapView.apply {
-                    // Raster fallback keeps the map usable if OpenFreeMap's dark vector style cannot load.
+                    // Raster fallback keeps the map usable if the light vector style cannot load.
                     addOnDidFailLoadingMapListener {
                         mapLibreInstance?.setStyle(
                             Style.Builder().fromJson(buildOpenStreetMapFallbackStyleJson())
@@ -446,15 +444,19 @@ private fun poiMarkerIconKey(category: String, markerState: PoiMarkerState): Str
     "icon-poi-${PoiCategoryLabels.normalize(category)}-${markerState.name.lowercase()}"
 
 /**
- * Loads OpenFreeMap's dark vector style for the MapLibre navigation experience.
+ * Loads the light vector style for the MapLibre navigation experience.
  */
 private fun loadDauVienDuBrandStyle(
     context: Context,
     map: MapLibreMap,
     onStyleReady: (Style) -> Unit
 ) {
-    map.setStyle(Style.Builder().fromUri(OPENFREEMAP_DARK_STYLE_URL)) { style ->
-        setupCustomPinBitmapsAndLayers(context, style, isDarkMap = true)
+    val builder = runCatching {
+        val json = context.assets.open("map_style_dauviendu.json").bufferedReader().use { it.readText() }
+        Style.Builder().fromJson(json)
+    }.getOrElse { Style.Builder().fromUri(OPENFREEMAP_3D_STYLE_URL) }
+    map.setStyle(builder) { style ->
+        setupCustomPinBitmapsAndLayers(context, style, isDarkMap = false)
         onStyleReady(style)
     }
 }
@@ -519,7 +521,7 @@ private fun setupCustomPinBitmapsAndLayers(context: Context, style: Style, isDar
     if (style.getLayer(LAYER_NAVIGATION_ROUTE_REMAINING_CASING) == null) {
         style.addLayer(
             LineLayer(LAYER_NAVIGATION_ROUTE_REMAINING_CASING, SOURCE_NAVIGATION_ROUTE_REMAINING).withProperties(
-                lineColor(Color.parseColor("#172538")),
+                lineColor(Color.parseColor("#FFFCF7")),
                 lineWidth(10.0f),
                 lineOpacity(0.95f),
                 lineCap("round"),
@@ -530,7 +532,7 @@ private fun setupCustomPinBitmapsAndLayers(context: Context, style: Style, isDar
     if (style.getLayer(LAYER_NAVIGATION_ROUTE_COMPLETED_CASING) == null) {
         style.addLayer(
             LineLayer(LAYER_NAVIGATION_ROUTE_COMPLETED_CASING, SOURCE_NAVIGATION_ROUTE_COMPLETED).withProperties(
-                lineColor(Color.parseColor("#172538")),
+                lineColor(Color.parseColor("#FFFCF7")),
                 lineWidth(10.0f),
                 lineOpacity(0.95f),
                 lineCap("round"),
@@ -541,7 +543,7 @@ private fun setupCustomPinBitmapsAndLayers(context: Context, style: Style, isDar
     if (style.getLayer(LAYER_NAVIGATION_ROUTE_REMAINING) == null) {
         style.addLayer(
             LineLayer(LAYER_NAVIGATION_ROUTE_REMAINING, SOURCE_NAVIGATION_ROUTE_REMAINING).withProperties(
-                lineColor(Color.parseColor("#EF795F")),
+                lineColor(Color.parseColor("#B45139")),
                 lineWidth(5.5f),
                 lineOpacity(0.98f),
                 lineCap("round"),
@@ -552,7 +554,7 @@ private fun setupCustomPinBitmapsAndLayers(context: Context, style: Style, isDar
     if (style.getLayer(LAYER_NAVIGATION_ROUTE_COMPLETED) == null) {
         style.addLayer(
             LineLayer(LAYER_NAVIGATION_ROUTE_COMPLETED, SOURCE_NAVIGATION_ROUTE_COMPLETED).withProperties(
-                lineColor(Color.parseColor("#27D9E7")),
+                lineColor(Color.parseColor("#622821")),
                 lineWidth(5.5f),
                 lineOpacity(0.98f),
                 lineCap("round"),

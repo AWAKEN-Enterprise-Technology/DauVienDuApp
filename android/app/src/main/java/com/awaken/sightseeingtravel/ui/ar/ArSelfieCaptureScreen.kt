@@ -224,9 +224,9 @@ fun ArSelfieCaptureScreen(
                     longitude = spatialPose.longitude,
                     // A front-facing camera points opposite the device heading; the rear camera does not.
                     azimuthDegrees = if (isFrontCamera) {
-                        (spatialPose.azimuthDegrees + 180f) % 360f
+                        ((spatialPose.trueCameraHeadingDegrees ?: spatialPose.azimuthDegrees) + 180f) % 360f
                     } else {
-                        spatialPose.azimuthDegrees
+                        spatialPose.trueCameraHeadingDegrees ?: spatialPose.azimuthDegrees
                     },
                     pitchDegrees = spatialPose.pitchDegrees.coerceIn(-90f, 90f),
                     elevationMeters = 1.5f,
@@ -295,7 +295,7 @@ fun ArSelfieCaptureScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Surface(
-                color = BrandColors.PrimaryDeep.copy(alpha = 0.82f),
+                color = BrandColors.CameraPanel,
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -346,7 +346,7 @@ fun ArSelfieCaptureScreen(
             Spacer(modifier = Modifier.weight(1f))
 
             Surface(
-                color = BrandColors.PrimaryDeep.copy(alpha = 0.9f),
+                color = BrandColors.CameraPanel,
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -363,7 +363,7 @@ fun ArSelfieCaptureScreen(
                             !isWithinPoiZone -> if (isEn) "Move within ${ (arContext.activationRadiusMeters + 20).toInt() }m of this AR point." else "Hãy đến trong phạm vi ${(arContext.activationRadiusMeters + 20).toInt()}m của điểm AR."
                             else -> if (isEn) "Your photo will be attached to your current location." else "Ảnh sẽ được gắn với vị trí hiện tại của bạn."
                         },
-                        color = if (cameraError != null) BrandColors.Error else BrandColors.Cream,
+                        color = BrandColors.Cream,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -507,11 +507,7 @@ fun ArSelfieCaptureScreen(
             title = if (isEn) "Place AR photo" else "Đặt ảnh trong AR",
             poiLatitude = arContext.latitude,
             poiLongitude = arContext.longitude,
-            currentLatitude = spatialPose.latitude,
-            currentLongitude = spatialPose.longitude,
-            hasFreshGpsFix = spatialPose.hasFreshGpsFix && !spatialPose.isSimulatedLocation,
-            gpsAccuracyMeters = spatialPose.accuracyMeters,
-            currentAzimuthDegrees = spatialPose.azimuthDegrees,
+            spatialPose = spatialPose,
             maxDistanceFromPoiMeters = arContext.activationRadiusMeters + 20.0,
             minDistanceFromPoiMeters = 0.0,
             previewBitmap = placementPreviewBitmap!!,

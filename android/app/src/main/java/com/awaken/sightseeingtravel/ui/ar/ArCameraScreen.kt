@@ -11,6 +11,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.activity.compose.BackHandler
@@ -22,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -48,6 +51,12 @@ import com.awaken.sightseeingtravel.ui.BrandColors
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
+import com.google.ar.core.TrackingFailureReason
+import android.os.SystemClock
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import io.github.sceneview.ar.ARScene
 import io.github.sceneview.ar.node.AnchorNode
 import io.github.sceneview.node.ImageNode
@@ -72,7 +81,6 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.atan2
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -85,6 +93,7 @@ private const val EARTH_RADIUS_METERS = 6_371_000.0
  * ARCore camera tracking with GPS-derived world anchors for info cards and community photos.
  * Each marker is a textured 3D plane anchored for the lifetime of the current AR session.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArCameraScreen(
     arContext: PoiArContextDto,
@@ -101,6 +110,7 @@ fun ArCameraScreen(
     val isEn = selectedLanguage.equals("en", ignoreCase = true)
 
     var selectedArCard by remember { mutableStateOf<ArInfoCardDto?>(null) }
+    var showArContent by remember { mutableStateOf(false) }
     var selectedCommunityPhoto by remember { mutableStateOf<CommunityPhotoDto?>(null) }
     var fullScreenPhoto by remember { mutableStateOf<CommunityPhotoDto?>(null) }
     var showReportDialogForPhotoId by remember { mutableStateOf<String?>(null) }
@@ -110,19 +120,22 @@ fun ArCameraScreen(
     val modelLoader = rememberModelLoader(engine)
     val materialLoader = rememberMaterialLoader(engine)
     val childNodes = rememberNodes()
-    val billboardNodes = remember(arContext.poiId) {
-        ConcurrentHashMap<String, ImageNode>()
-    }
-    var arCardTargetsInstalled by remember(arContext.poiId) { mutableStateOf(false) }
-    val installedPhotoTargetIds = remember(arContext.poiId) {
-        ConcurrentHashMap.newKeySet<String>()
-    }
+    val billboardNodes = remember(arContext.poiId) { mutableMapOf<String, ImageNode>() }
+    val installedTargets = remember(arContext.poiId) { mutableMapOf<String, AnchorNode>() }
+    val installedModels = remember(arContext.poiId) { mutableSetOf<String>() }
+    val modelNodes = remember(arContext.poiId) { mutableMapOf<String, ModelNode>() }
+    val failedTargets = remember(arContext.poiId) { mutableSetOf<String>() }
+    var activeSession by remember(arContext.poiId) { mutableStateOf<Session?>(null) }
+    var alignment by remember(arContext.poiId) { mutableStateOf<ArWorldAlignment?>(null) }
+    var arStatus by remember { mutableStateOf(ArCameraStatus.Starting) }
+    var stableSinceMillis by remember { mutableLongStateOf(0L) }
+    var alignmentHeading by remember { mutableFloatStateOf(0f) }
     var photoBitmaps by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
     val cardModelInstances = remember { mutableStateMapOf<String, ModelInstance>() }
-    var cardModelsLoaded by remember(arContext.poiId) { mutableStateOf(false) }
     val imageLoader = remember(context) { context.imageLoader }
 
-    val effectiveAzimuth = (spatialPose.azimuthDegrees + 360f) % 360f
+    var radarTargets by remember { mutableStateOf<List<ArRadarTarget>>(emptyList()) }
+    var lastRadarUpdateMillis by remember { mutableLongStateOf(0L) }
     val hasUsableGps = spatialPose.hasFreshGpsFix &&
         !spatialPose.isSimulatedLocation && spatialPose.accuracyMeters <= 50f
     val distanceToPoiMeters = LocationAndOrientationTracker.calculateDistanceMeters(
@@ -135,6 +148,12 @@ fun ArCameraScreen(
         distanceToPoiMeters <= arContext.activationRadiusMeters + 20.0
     val top10Photos = remember(arContext.highlightedCommunityPhotos) {
         arContext.highlightedCommunityPhotos.take(10)
+    }
+    val activeTargetIds = remember(arContext.arInfoCards, top10Photos) {
+        buildSet {
+            arContext.arInfoCards.forEach { add("card:${it.id}") }
+            top10Photos.forEach { add("photo:${it.id}") }
+        }
     }
 
     LaunchedEffect(top10Photos) {
@@ -169,100 +188,132 @@ fun ArCameraScreen(
         }
     }
 
-    val spatialCardBitmaps = remember(arContext.arInfoCards) {
-        arContext.arInfoCards.associate { it.id to createSpatialInfoCardBitmap(it) }
+    val spatialCardBitmaps = remember(arContext.arInfoCards, isEn) {
+        arContext.arInfoCards.associate { it.id to createSpatialInfoCardBitmap(it, isEn) }
     }
 
     LaunchedEffect(arContext.arInfoCards.map { it.id to it.modelUrl }) {
-        cardModelsLoaded = false
         cardModelInstances.clear()
-        arContext.arInfoCards.forEach { card ->
-            val modelUrl = card.modelUrl ?: return@forEach
-            runCatching { modelLoader.loadModelInstance(modelUrl) }
-                .getOrNull()
-                ?.let { cardModelInstances[card.id] = it }
-        }
-        cardModelsLoaded = true
-    }
-
-    LaunchedEffect(cardModelsLoaded) {
-        val has3dCards = arContext.arInfoCards.any { !it.modelUrl.isNullOrBlank() }
-        if (cardModelsLoaded && has3dCards && arCardTargetsInstalled) {
-            // Replace temporary info-card planes with available 3D models after model downloads finish.
-            childNodes.toList().forEach { runCatching { it.destroy() } }
-            childNodes.clear()
-            billboardNodes.clear()
-            arCardTargetsInstalled = false
-            installedPhotoTargetIds.clear()
+        coroutineScope {
+            arContext.arInfoCards.forEach { card ->
+                val modelUrl = card.modelUrl?.takeIf(String::isNotBlank) ?: return@forEach
+                launch {
+                    try {
+                        modelLoader.loadModelInstance(modelUrl)?.let { cardModelInstances[card.id] = it }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The illustrated card remains available when the model cannot load.
+                    }
+                }
+            }
         }
     }
 
-    val addSpatialTarget: (Session, Pose, SpatialArImageTarget) -> Unit = { session, cameraPose, target ->
-        val anchorPose = createGeographicAnchorPose(
-            cameraPose = cameraPose,
-            originLatitude = spatialPose.latitude,
-            originLongitude = spatialPose.longitude,
-            originHeadingDegrees = effectiveAzimuth,
-            target = target
-        )
-        val anchorNode = AnchorNode(engine, session.createAnchor(anchorPose))
-        anchorNode.isTouchable = false
-        val spatialNode = target.modelInstance?.let { modelInstance ->
-            ModelNode(
-                modelInstance = modelInstance,
-                scaleToUnits = 1.2f * target.scaleFactor,
-                centerOrigin = Position(y = -0.5f)
-            ).apply {
-                name = target.id
-                rotation = Rotation(
-                    y = LocationAndOrientationTracker.signedAngleDeltaDegrees(
-                        effectiveAzimuth,
-                        target.modelRotationDegrees
+    fun removeTarget(id: String) {
+        billboardNodes.remove(id)
+        billboardNodes.remove("$id:label")
+        installedModels.remove(id)
+        installedTargets.remove(id)?.let { node ->
+            modelNodes[id]?.let(node::removeChildNode)
+            childNodes.remove(node)
+            node.destroy()
+        }
+    }
+
+    fun resetAlignment() {
+        installedTargets.keys.toList().forEach(::removeTarget)
+        failedTargets.clear()
+        alignment = null
+        stableSinceMillis = 0L
+        radarTargets = emptyList()
+        arStatus = ArCameraStatus.Starting
+    }
+
+    fun addSpatialTarget(session: Session, reference: ArWorldAlignment, target: SpatialArImageTarget) {
+        val existingAnchor = installedTargets[target.id]
+        val anchorNode = existingAnchor ?: AnchorNode(
+            engine, session.createAnchor(reference.anchorPose(target.latitude, target.longitude, target.elevationMeters))
+        ).apply {
+            isTouchable = false
+            isPositionEditable = false
+        }
+        try {
+            val spatialNode = target.modelInstance?.let { modelInstance ->
+                modelNodes.getOrPut(target.id) {
+                    ModelNode(
+                        modelInstance = modelInstance,
+                        scaleToUnits = 1.2f * target.scaleFactor,
+                        centerOrigin = Position(y = -0.5f)
                     )
+                }
+            } ?: target.bitmap?.let { bitmap ->
+                val width = target.widthMeters * target.scaleFactor
+                ImageNode(
+                    materialLoader = materialLoader,
+                    bitmap = bitmap,
+                    size = Size(width, (width * bitmap.height / bitmap.width).coerceIn(0.15f, 3f))
                 )
-                isTouchable = true
+            } ?: error("Missing AR content")
+
+            val labelNode = if (target.modelInstance != null && !target.label.isNullOrBlank()) {
+                ImageNode(
+                    materialLoader = materialLoader,
+                    bitmap = createSpatialModelLabelBitmap(target.label),
+                    size = Size(1.5f, 0.28f)
+                ).apply {
+                    position = Position(y = 1.45f * target.scaleFactor)
+                    isTouchable = false
+                }
+            } else null
+
+            // Replace the card artwork in place once its 3D model finishes loading.
+            anchorNode.childNodes.toList().forEach { node ->
+                anchorNode.removeChildNode(node)
+                node.destroy()
             }
-        } ?: target.bitmap?.let { bitmap ->
-            val scaledWidth = target.widthMeters * target.scaleFactor
-            val height = (scaledWidth * bitmap.height / bitmap.width)
-                .coerceIn(0.15f, 3f)
-            ImageNode(
-                materialLoader = materialLoader,
-                bitmap = bitmap,
-                size = Size(scaledWidth, height)
-            ).apply {
-                name = target.id
-                isTouchable = true
-            }
-        }
-        if (spatialNode != null) {
+            billboardNodes.remove(target.id)
+            spatialNode.name = target.id
+            spatialNode.isTouchable = true
             anchorNode.addChildNode(spatialNode)
-            if (spatialNode is ImageNode) {
-                // Keep the geographic anchor fixed; only turn its image plane toward the visitor.
-                billboardNodes[target.id] = spatialNode
+            if (target.modelInstance != null) {
+                spatialNode.worldRotation = Rotation(y = reference.modelYawDegrees(target.modelRotationDegrees))
+                installedModels.add(target.id)
             }
-        }
-        if (target.modelInstance != null && !target.label.isNullOrBlank()) {
-            val labelNode = ImageNode(
-                materialLoader = materialLoader,
-                bitmap = createSpatialModelLabelBitmap(target.label),
-                size = Size(1.5f, 0.28f)
-            ).apply {
-                position = Position(y = 1.45f)
-                isTouchable = false
+            if (spatialNode is ImageNode) billboardNodes[target.id] = spatialNode
+            if (labelNode != null) {
+                anchorNode.addChildNode(labelNode)
+                billboardNodes["${target.id}:label"] = labelNode
             }
-            anchorNode.addChildNode(labelNode)
+            if (existingAnchor == null) {
+                installedTargets[target.id] = anchorNode
+                childNodes.add(anchorNode)
+            }
+        } catch (error: Exception) {
+            if (existingAnchor == null) anchorNode.destroy()
+            throw error
         }
-        childNodes.add(anchorNode)
+    }
+
+    LaunchedEffect(activeTargetIds) {
+        installedTargets.keys.filterNot { it in activeTargetIds }.forEach(::removeTarget)
+        modelNodes.keys.filterNot { it in activeTargetIds }.forEach { id ->
+            modelNodes.remove(id)?.destroy()
+        }
+        failedTargets.retainAll(activeTargetIds)
+        radarTargets = emptyList()
+        lastRadarUpdateMillis = 0L
+        if (selectedCommunityPhoto?.id?.let { "photo:$it" !in activeTargetIds } == true) {
+            selectedCommunityPhoto = null
+        }
+        if (fullScreenPhoto?.id?.let { "photo:$it" !in activeTargetIds } == true) {
+            fullScreenPhoto = null
+        }
     }
 
     LaunchedEffect(isWithinPoiZone) {
         if (!isWithinPoiZone) {
-            childNodes.toList().forEach { runCatching { it.destroy() } }
-            childNodes.clear()
-            billboardNodes.clear()
-            arCardTargetsInstalled = false
-            installedPhotoTargetIds.clear()
+            showArContent = false
             selectedArCard = null
             selectedCommunityPhoto = null
         }
@@ -285,93 +336,126 @@ fun ArCameraScreen(
             childNodes = childNodes,
             planeRenderer = false,
             onSessionFailed = { error -> arSessionError = error.localizedMessage ?: error.javaClass.simpleName },
-            onSessionUpdated = { session, frame ->
-                if (isWithinPoiZone && frame.camera.trackingState == TrackingState.TRACKING) {
-                    val cameraPose = frame.camera.pose
-                    if (!arCardTargetsInstalled) {
-                        runCatching {
-                            arContext.arInfoCards.forEach { card ->
-                                val (latitude, longitude) = destinationCoordinate(
-                                    arContext.latitude,
-                                    arContext.longitude,
-                                    card.azimuthDegrees.toDouble(),
-                                    card.anchorDistanceMeters.toDouble()
-                                )
-                                val modelInstance = cardModelInstances[card.id]
-                                val target = if (modelInstance != null) {
-                                    SpatialArImageTarget(
-                                        "card:${card.id}", latitude, longitude, card.elevationMeters,
-                                        0.88f,
-                                        bitmap = null,
-                                        modelInstance = modelInstance,
-                                        label = card.title,
-                                        modelRotationDegrees = card.modelRotationDegrees,
-                                        scaleFactor = card.scaleFactor
-                                    )
-                                } else {
-                                    SpatialArImageTarget(
-                                        "card:${card.id}", latitude, longitude, card.elevationMeters,
-                                        0.88f,
-                                        bitmap = spatialCardBitmaps[card.id],
-                                        scaleFactor = card.scaleFactor
-                                    )
-                                }
-                                addSpatialTarget(session, cameraPose, target)
+            onSessionUpdated = update@{ session, frame ->
+                if (arSessionError != null) arSessionError = null
+                if (activeSession !== session) {
+                    resetAlignment()
+                    activeSession = session
+                }
+                val camera = frame.camera
+                val tracking = camera.trackingState == TrackingState.TRACKING
+                val heading = spatialPose.trueCameraHeadingDegrees
+                var reference = alignment
+                val nowMillis = SystemClock.elapsedRealtime()
+                val status = when {
+                    !hasUsableGps -> ArCameraStatus.Location
+                    !isWithinPoiZone -> ArCameraStatus.Outside
+                    !tracking -> camera.trackingFailureReason.toArCameraStatus()
+                    reference != null -> ArCameraStatus.Ready
+                    !spatialPose.hasArLocationFix -> ArCameraStatus.Location
+                    heading == null -> ArCameraStatus.Heading
+                    else -> {
+                        val candidate = ArWorldAlignment.fromCamera(camera.pose, spatialPose.latitude, spatialPose.longitude, heading)
+                        if (candidate == null) {
+                            stableSinceMillis = 0L
+                            ArCameraStatus.Heading
+                        } else {
+                            if (stableSinceMillis == 0L ||
+                                kotlin.math.abs(LocationAndOrientationTracker.signedAngleDeltaDegrees(alignmentHeading, heading)) > 8f
+                            ) {
+                                alignmentHeading = heading
+                                stableSinceMillis = nowMillis
                             }
-                            arCardTargetsInstalled = true
-                        }.onFailure { arSessionError = it.localizedMessage ?: "Unable to create AR card anchors" }
-                    }
-                    top10Photos.forEachIndexed { index, photo ->
-                        val bitmap = photoBitmaps[photo.id]
-                        if (bitmap != null && photo.id !in installedPhotoTargetIds) {
-                            runCatching {
-                                val hasSavedCoordinates = photo.capturedLatitude in -90.0..90.0 &&
-                                    photo.capturedLongitude in -180.0..180.0 &&
-                                    (photo.capturedLatitude != 0.0 || photo.capturedLongitude != 0.0)
-                                val (latitude, longitude) = if (hasSavedCoordinates) {
-                                    photo.capturedLatitude to photo.capturedLongitude
-                                } else {
-                                    destinationCoordinate(
-                                        arContext.latitude,
-                                        arContext.longitude,
-                                        photo.azimuthDegrees?.toDouble() ?: 0.0,
-                                        7.5 + (index % 3) * 1.5
-                                    )
-                                }
-                                addSpatialTarget(
-                                    session,
-                                    cameraPose,
-                                    SpatialArImageTarget(
-                                        "photo:${photo.id}", latitude, longitude,
-                                        photo.elevationMeters, 0.82f, bitmap,
-                                        scaleFactor = photo.scaleFactor
-                                    )
-                                )
-                                installedPhotoTargetIds.add(photo.id)
-                            }
-                                .onFailure { arSessionError = it.localizedMessage ?: "Unable to create AR photo anchor" }
-                        }
-                    }
-
-                    // The anchor position stays fixed in ARCore world space. Billboarding only
-                    // changes the image plane's facing direction; its meter-based size lets the
-                    // camera perspective make it larger nearby and smaller farther away.
-                    val cameraTranslation = cameraPose.translation
-                    billboardNodes.values.forEach { imageNode ->
-                        val imagePosition = imageNode.worldPosition
-                        val deltaX = cameraTranslation[0] - imagePosition.x
-                        val deltaZ = cameraTranslation[2] - imagePosition.z
-                        if (deltaX * deltaX + deltaZ * deltaZ > 0.04f) {
-                            imageNode.worldRotation = Rotation(
-                                y = Math.toDegrees(atan2(deltaX.toDouble(), deltaZ.toDouble())).toFloat()
-                            )
+                            if (nowMillis - stableSinceMillis >= 900L) {
+                                reference = candidate
+                                alignment = candidate
+                                ArCameraStatus.Ready
+                            } else ArCameraStatus.Aligning
                         }
                     }
                 }
+                arStatus = status
+                if (status != ArCameraStatus.Ready) {
+                    if (status != ArCameraStatus.Aligning) stableSinceMillis = 0L
+                    installedTargets.values.forEach { it.isVisible = false }
+                    radarTargets = emptyList()
+                    return@update
+                }
+                val worldReference = reference ?: return@update
+                installedTargets.values.forEach { it.isVisible = true }
 
+                arContext.arInfoCards.forEach { card ->
+                    val key = "card:${card.id}"
+                    val model = cardModelInstances[card.id]
+                    val replacingCard = key in installedTargets && model != null && key !in installedModels
+                    if ((key in installedTargets && !replacingCard) || key in failedTargets) return@forEach
+                    val (latitude, longitude) = destinationCoordinate(
+                        arContext.latitude, arContext.longitude,
+                        card.azimuthDegrees.toDouble(), card.anchorDistanceMeters.toDouble()
+                    )
+                    runCatching {
+                        addSpatialTarget(session, worldReference, SpatialArImageTarget(
+                            key, latitude, longitude, card.elevationMeters, 0.88f,
+                            bitmap = spatialCardBitmaps[card.id],
+                            modelInstance = model,
+                            label = card.title,
+                            modelRotationDegrees = card.modelRotationDegrees,
+                            scaleFactor = card.scaleFactor
+                        ))
+                    }.onFailure { failedTargets.add(key) }
+                }
+
+                top10Photos.forEachIndexed { index, photo ->
+                    val key = "photo:${photo.id}"
+                    val bitmap = photoBitmaps[photo.id] ?: return@forEachIndexed
+                    if (key in installedTargets || key in failedTargets) return@forEachIndexed
+                    val hasSavedCoordinates = photo.capturedLatitude in -90.0..90.0 &&
+                        photo.capturedLongitude in -180.0..180.0 &&
+                        (photo.capturedLatitude != 0.0 || photo.capturedLongitude != 0.0)
+                    val (latitude, longitude) = if (hasSavedCoordinates) {
+                        photo.capturedLatitude to photo.capturedLongitude
+                    } else {
+                        val bearing = photo.azimuthDegrees ?: return@forEachIndexed
+                        destinationCoordinate(arContext.latitude, arContext.longitude, bearing.toDouble(), 7.5 + (index % 3) * 1.5)
+                    }
+                    runCatching {
+                        addSpatialTarget(session, worldReference, SpatialArImageTarget(
+                            key, latitude, longitude, photo.elevationMeters, 0.82f, bitmap,
+                            scaleFactor = photo.scaleFactor
+                        ))
+                    }.onFailure { failedTargets.add(key) }
+                }
+
+                val cameraTranslation = camera.pose.translation
+                if (nowMillis - lastRadarUpdateMillis >= 160L) {
+                    lastRadarUpdateMillis = nowMillis
+                    val forward = camera.pose.rotateVector(floatArrayOf(0f, 0f, -1f))
+                    val length = kotlin.math.hypot(forward[0], forward[2])
+                    radarTargets = if (length < 0.5f) emptyList() else installedTargets.mapNotNull { (id, node) ->
+                        if (node.trackingState != TrackingState.TRACKING) return@mapNotNull null
+                        val position = node.worldPosition
+                        val deltaX = position.x - cameraTranslation[0]
+                        val deltaZ = position.z - cameraTranslation[2]
+                        val right = (-forward[2] * deltaX + forward[0] * deltaZ) / length
+                        val front = (forward[0] * deltaX + forward[2] * deltaZ) / length
+                        val divisor = maxOf(30f, kotlin.math.hypot(right, front))
+                        ArRadarTarget(right / divisor, -front / divisor, id.startsWith("photo:"))
+                    }
+                }
+                billboardNodes.values.forEach { imageNode ->
+                    val imagePosition = imageNode.worldPosition
+                    val deltaX = cameraTranslation[0] - imagePosition.x
+                    val deltaZ = cameraTranslation[2] - imagePosition.z
+                    if (deltaX * deltaX + deltaZ * deltaZ > 0.04f) {
+                        imageNode.worldRotation = Rotation(
+                            y = Math.toDegrees(atan2(deltaX.toDouble(), deltaZ.toDouble())).toFloat()
+                        )
+                    }
+                }
             },
             onGestureListener = rememberOnGestureListener(
                 onSingleTapConfirmed = { _, node ->
+                    if (arStatus != ArCameraStatus.Ready) return@rememberOnGestureListener
                     when {
                         node?.name?.startsWith("card:") == true -> {
                             val id = node.name!!.removePrefix("card:")
@@ -407,6 +491,7 @@ fun ArCameraScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             Row(
@@ -416,7 +501,7 @@ fun ArCameraScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Surface(
-                        color = BrandColors.PrimaryDeep.copy(alpha = 0.88f),
+                        color = BrandColors.CameraPanel,
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -425,15 +510,15 @@ fun ArCameraScreen(
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isEn) {
-                                    "${if (isWithinPoiZone) "GPS ${distanceToPoiMeters.roundToInt()}m" else "GPS unavailable/outside zone"} • Heading ${effectiveAzimuth.roundToInt()}° • ${arContext.arInfoCards.size} Cards • Top ${top10Photos.size} Photos"
+                                    "${arContext.arInfoCards.size} stories · ${top10Photos.size} photos"
                                 } else {
-                                    "${if (isWithinPoiZone) "GPS ${distanceToPoiMeters.roundToInt()}m" else "Chưa có GPS/ngoài vùng"} • Hướng ${effectiveAzimuth.roundToInt()}° • ${arContext.arInfoCards.size} thẻ • ${top10Photos.size} ảnh"
+                                    "${arContext.arInfoCards.size} thuyết minh · ${top10Photos.size} ảnh"
                                 },
                                 color = BrandColors.Cream,
                                 fontSize = 11.sp
@@ -442,98 +527,152 @@ fun ArCameraScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
-
-                // 360° Spatial Radar Mini-Map
-                SpatialRadarHud(
-                    viewerAzimuth = effectiveAzimuth,
-                    arCards = if (isWithinPoiZone) arContext.arInfoCards else emptyList(),
-                    topPhotos = if (isWithinPoiZone) top10Photos else emptyList()
-                )
-
+                if (alignment != null && isWithinPoiZone) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    SpatialRadarHud(isEn) { radarTargets }
+                }
                 Spacer(modifier = Modifier.width(10.dp))
 
                 IconButton(
                     onClick = onCloseAr,
                     modifier = Modifier
-                        .size(44.dp)
-                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                        .size(48.dp)
+                        .background(BrandColors.CameraPanel, CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close AR",
+                        contentDescription = if (isEn) "Close AR" else "Đóng AR",
                         tint = Color.White
                     )
                 }
             }
         }
 
-        // 5. Bottom Controls: live GPS / compass guidance + separate selfie capture
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val ready = arStatus == ArCameraStatus.Ready && arSessionError == null
+            val radiusMeters = (arContext.activationRadiusMeters + 20).roundToInt()
+            val guidance = if (arStatus == ArCameraStatus.Outside && distanceToPoiMeters.isFinite()) {
+                val distance = distanceToPoiMeters.roundToInt()
+                if (isEn) "You're $distance m away. Get within $radiusMeters m to view AR."
+                else "Còn cách $distance m. Đến trong phạm vi $radiusMeters m để xem AR."
+            } else {
+                arStatus.message(isEn, radiusMeters)
+            }
             Surface(
-                color = BrandColors.PrimaryDeep.copy(alpha = 0.9f),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+                color = BrandColors.CameraPanel,
+                contentColor = BrandColors.Cream,
+                shape = RoundedCornerShape(16.dp)
             ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(
-                        text = when {
-                            arSessionError != null -> arSessionError!!
-                            !hasUsableGps -> if (isEn) "Waiting for an accurate live GPS fix…" else "Đang chờ tín hiệu GPS thực đủ chính xác…"
-                            !isWithinPoiZone -> if (isEn) "Move within ${ (arContext.activationRadiusMeters + 20).roundToInt() }m of this POI to scan its AR anchors." else "Hãy đến trong phạm vi ${(arContext.activationRadiusMeters + 20).roundToInt()}m để quét các điểm AR đã ghim."
-                            else -> if (isEn) "Turn toward a saved AR location to see its anchored 3D card or photo." else "Xoay camera về vị trí AR đã ghim để thấy thẻ hoặc ảnh neo trong không gian 3D."
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = when {
+                            arSessionError != null -> Icons.Default.Warning
+                            ready -> Icons.Default.CheckCircle
+                            else -> Icons.Default.CenterFocusStrong
                         },
-                        color = when {
-                            arSessionError != null -> BrandColors.Error
-                            isWithinPoiZone -> BrandColors.Cream
-                            else -> BrandColors.Terracotta
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = arSessionError ?: guidance,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            if (isWithinPoiZone) {
+                Surface(
+                    color = BrandColors.CameraPanel,
+                    contentColor = BrandColors.Cream,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                     ) {
-                        Text(
-                            text = if (isEn) "Anchors stay fixed as you turn the camera" else "Các điểm AR đứng yên khi bạn xoay camera",
-                            color = BrandColors.Cream.copy(alpha = 0.8f),
-                            fontSize = 11.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-
+                        if (arContext.arInfoCards.isNotEmpty() || top10Photos.isNotEmpty()) {
+                            TextButton(
+                                onClick = { showArContent = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = BrandColors.Cream)
+                            ) {
+                                Text(if (isEn) "Contents" else "Nội dung")
+                            }
+                        }
+                        if (alignment != null) {
+                            TextButton(
+                                onClick = { resetAlignment() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = BrandColors.Cream)
+                            ) {
+                                Text(if (isEn) "Realign" else "Căn lại")
+                            }
+                        }
                         Button(
                             onClick = onOpenSelfieCamera,
-                            enabled = isWithinPoiZone,
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandColors.Terracotta),
-                            shape = RoundedCornerShape(24.dp)
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandColors.Cream,
+                                contentColor = BrandColors.PrimaryDeep
+                            )
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.PhotoCamera,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isEn) "Take a selfie" else "Chụp selfie tại Pin",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            )
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (isEn) "Take a selfie" else "Chụp selfie")
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showArContent && isWithinPoiZone) {
+        AlertDialog(
+            onDismissRequest = { showArContent = false },
+            title = { Text(if (isEn) "At this place" else "Tại địa điểm này") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
+                    items(arContext.arInfoCards, key = { "card:${it.id}" }) { card ->
+                        ListItem(
+                            headlineContent = { Text(card.title) },
+                            leadingContent = { Icon(Icons.Default.AutoStories, contentDescription = null) },
+                            modifier = Modifier.clickable {
+                                showArContent = false
+                                selectedArCard = card
+                            }
+                        )
+                    }
+                    items(top10Photos, key = { "photo:${it.id}" }) { photo ->
+                        ListItem(
+                            headlineContent = { Text(photo.caption?.takeIf(String::isNotBlank) ?: photo.authorDisplayName) },
+                            leadingContent = { Icon(Icons.Default.Photo, contentDescription = null) },
+                            modifier = Modifier.clickable {
+                                showArContent = false
+                                selectedCommunityPhoto = photo
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showArContent = false }) { Text(if (isEn) "Close" else "Đóng") }
+            }
+        )
     }
 
     // ========================================================================
@@ -794,67 +933,41 @@ fun ArCameraScreen(
     }
 }
 
-/**
- * 360° Radar HUD displaying the user's current viewing cone and all surrounding
- * AR Info Cards (cyan dots) + Top 10 Highlighted Community Photos (gold dots).
- */
+private data class ArRadarTarget(val x: Float, val y: Float, val isPhoto: Boolean)
+
 @Composable
-private fun SpatialRadarHud(
-    viewerAzimuth: Float,
-    arCards: List<ArInfoCardDto>,
-    topPhotos: List<CommunityPhotoDto>
-) {
+private fun SpatialRadarHud(isEnglish: Boolean, targets: () -> List<ArRadarTarget>) {
+    val radarLabel = if (isEnglish) "Radar of nearby AR items" else "Radar nội dung AR xung quanh"
     Canvas(
         modifier = Modifier
             .size(56.dp)
             .clip(CircleShape)
-            .background(BrandColors.PrimaryDeep.copy(alpha = 0.82f))
-            .border(1.dp, BrandColors.Cream, CircleShape)
+            .background(BrandColors.CameraPanel)
+            .border(1.dp, BrandColors.Cream.copy(alpha = 0.55f), CircleShape)
+            .semantics { contentDescription = radarLabel }
     ) {
         val radius = size.minDimension / 2f
         val center = Offset(radius, radius)
-
-        // Radar rings
         drawCircle(
-            color = Color.White.copy(alpha = 0.15f),
-            radius = radius * 0.6f,
-            center = center
+            color = BrandColors.Cream.copy(alpha = 0.30f),
+            radius = radius * 0.55f,
+            center = center,
+            style = Stroke(width = 1.dp.toPx())
         )
-
-        // AR Cultural Info Cards (Cyan dots)
-        arCards.forEach { card ->
-            val relDeg = LocationAndOrientationTracker.signedAngleDeltaDegrees(viewerAzimuth, card.azimuthDegrees)
-            val rad = Math.toRadians((relDeg - 90f).toDouble())
-            val distRatio = (card.anchorDistanceMeters / 16f).coerceIn(0.25f, 0.82f)
-            val dotX = center.x + (cos(rad) * radius * distRatio).toFloat()
-            val dotY = center.y + (sin(rad) * radius * distRatio).toFloat()
+        drawArc(
+            color = BrandColors.Cream.copy(alpha = 0.17f),
+            startAngle = -122f,
+            sweepAngle = 64f,
+            useCenter = true
+        )
+        targets().forEach { target ->
             drawCircle(
-                color = BrandColors.Cream,
-                radius = 3.5.dp.toPx(),
-                center = Offset(dotX, dotY)
-            )
-        }
-
-        // Top 10 Highlighted Community Photos (Gold dots)
-        topPhotos.forEach { photo ->
-            val photoAzimuth = photo.azimuthDegrees ?: 0.0f
-            val relDeg = LocationAndOrientationTracker.signedAngleDeltaDegrees(viewerAzimuth, photoAzimuth)
-            val rad = Math.toRadians((relDeg - 90f).toDouble())
-            val dotX = center.x + (cos(rad) * radius * 0.72f).toFloat()
-            val dotY = center.y + (sin(rad) * radius * 0.72f).toFloat()
-            drawCircle(
-                color = BrandColors.Terracotta,
+                color = if (target.isPhoto) Color(0xFFE98B71) else BrandColors.Cream,
                 radius = 3.dp.toPx(),
-                center = Offset(dotX, dotY)
+                center = center + Offset(target.x * radius * 0.82f, target.y * radius * 0.82f)
             )
         }
-
-        // Center user dot
-        drawCircle(
-            color = Color.White,
-            radius = 3.dp.toPx(),
-            center = center
-        )
+        drawCircle(color = Color.White, radius = 2.dp.toPx(), center = center)
     }
 }
 
@@ -903,7 +1016,7 @@ private fun createSpatialModelLabelBitmap(label: String): Bitmap {
     return bitmap
 }
 
-private fun createSpatialInfoCardBitmap(card: ArInfoCardDto): Bitmap {
+private fun createSpatialInfoCardBitmap(card: ArInfoCardDto, isEnglish: Boolean): Bitmap {
     val bitmap = Bitmap.createBitmap(1000, 620, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(bitmap)
     val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = BrandColors.PrimaryDeep.toArgb() }
@@ -911,7 +1024,6 @@ private fun createSpatialInfoCardBitmap(card: ArInfoCardDto): Bitmap {
     canvas.drawRoundRect(
         RectF(4f, 4f, 996f, 616f), 44f, 44f,
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.TRANSPARENT
             style = Paint.Style.STROKE
             strokeWidth = 8f
             color = BrandColors.Cream.toArgb()
@@ -926,28 +1038,21 @@ private fun createSpatialInfoCardBitmap(card: ArInfoCardDto): Bitmap {
         textSize = 32f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    canvas.drawText(card.badgeLabel.take(26), 62f, 80f, badgePaint)
+    canvas.drawText(if (isEnglish) "LOCAL STORY" else "CÂU CHUYỆN", 62f, 80f, badgePaint)
 
     val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
-        textSize = 56f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = 66f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
     }
-    drawWrappedText(canvas, card.title, 50f, 185f, 900f, headingPaint, 62f, 2)
+    drawWrappedText(canvas, card.title, 50f, 203f, 900f, headingPaint, 78f, 2)
 
     val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = BrandColors.Cream.copy(alpha = 0.92f).toArgb()
-        textSize = 34f
+        textSize = 43f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
     }
-    drawWrappedText(canvas, card.bodyText, 52f, 330f, 890f, bodyPaint, 48f, 4)
-
-    val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = BrandColors.Cream.toArgb()
-        textSize = 30f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    canvas.drawText("${card.anchorDistanceMeters.toInt()} m  •  ${card.azimuthDegrees.toInt()}°", 54f, 570f, footerPaint)
+    drawWrappedText(canvas, card.bodyText, 52f, 359f, 890f, bodyPaint, 59f, 3)
     return bitmap
 }
 
@@ -1044,36 +1149,29 @@ private fun destinationCoordinate(
     return Math.toDegrees(lat2) to ((Math.toDegrees(lon2) + 540.0) % 360.0 - 180.0)
 }
 
-private fun createGeographicAnchorPose(
-    cameraPose: Pose,
-    originLatitude: Double,
-    originLongitude: Double,
-    originHeadingDegrees: Float,
-    target: SpatialArImageTarget
-): Pose {
-    val forward = cameraPose.rotateVector(floatArrayOf(0f, 0f, -1f))
-    val right = cameraPose.rotateVector(floatArrayOf(1f, 0f, 0f))
-    val forwardLength = kotlin.math.sqrt(forward[0] * forward[0] + forward[2] * forward[2]).coerceAtLeast(0.001f)
-    val rightLength = kotlin.math.sqrt(right[0] * right[0] + right[2] * right[2]).coerceAtLeast(0.001f)
-    val fx = forward[0] / forwardLength
-    val fz = forward[2] / forwardLength
-    val rx = right[0] / rightLength
-    val rz = right[2] / rightLength
-    val heading = Math.toRadians(originHeadingDegrees.toDouble())
-    val northX = fx * cos(heading) - rx * sin(heading)
-    val northZ = fz * cos(heading) - rz * sin(heading)
-    val eastX = fx * sin(heading) + rx * cos(heading)
-    val eastZ = fz * sin(heading) + rz * cos(heading)
+private enum class ArCameraStatus {
+    Starting, Location, Outside, Heading, Aligning, Light, Motion, Features, Camera, Ready;
 
-    val meanLatitude = Math.toRadians((originLatitude + target.latitude) / 2.0)
-    val northMeters = Math.toRadians(target.latitude - originLatitude) * EARTH_RADIUS_METERS
-    val eastMeters = Math.toRadians(target.longitude - originLongitude) * EARTH_RADIUS_METERS * cos(meanLatitude)
-    val translation = cameraPose.translation
-    val worldX = translation[0] + (northMeters * northX + eastMeters * eastX).toFloat()
-    val worldZ = translation[2] + (northMeters * northZ + eastMeters * eastZ).toFloat()
-    val worldY = translation[1] + target.elevationMeters - 1.5f
+    fun message(isEnglish: Boolean, radiusMeters: Int): String = when (this) {
+        Starting -> if (isEnglish) "Starting camera tracking…" else "Đang nhận diện không gian…"
+        Location -> if (isEnglish) "Waiting for precise GPS. Move to open sky." else "Đang chờ GPS chính xác. Hãy đứng ở nơi thoáng."
+        Outside -> if (isEnglish) "Get within $radiusMeters m to view AR." else "Đến trong phạm vi $radiusMeters m để xem AR."
+        Heading -> if (isEnglish) "Hold the phone upright, away from metal, to align the compass." else "Giữ điện thoại thẳng và tránh vật kim loại để căn la bàn."
+        Aligning -> if (isEnglish) "Hold steady to align the scene…" else "Giữ yên để căn vị trí AR…"
+        Light -> if (isEnglish) "Move to a brighter area." else "Di chuyển đến nơi sáng hơn."
+        Motion -> if (isEnglish) "Move the camera more slowly." else "Lia camera chậm hơn."
+        Features -> if (isEnglish) "Point the camera at a surface with visible detail." else "Hướng camera vào bề mặt có nhiều chi tiết."
+        Camera -> if (isEnglish) "Tracking paused. Check camera access." else "Camera đang tạm dừng. Hãy kiểm tra quyền truy cập."
+        Ready -> if (isEnglish) "Pan slowly. Tap a story or photo to open it." else "Lia chậm. Chạm vào thuyết minh hoặc ảnh để mở."
+    }
+}
 
-    return Pose(floatArrayOf(worldX, worldY, worldZ), cameraPose.rotationQuaternion)
+private fun TrackingFailureReason.toArCameraStatus(): ArCameraStatus = when (this) {
+    TrackingFailureReason.INSUFFICIENT_LIGHT -> ArCameraStatus.Light
+    TrackingFailureReason.EXCESSIVE_MOTION -> ArCameraStatus.Motion
+    TrackingFailureReason.INSUFFICIENT_FEATURES -> ArCameraStatus.Features
+    TrackingFailureReason.CAMERA_UNAVAILABLE, TrackingFailureReason.BAD_STATE -> ArCameraStatus.Camera
+    else -> ArCameraStatus.Starting
 }
 
 private fun formatCapturedDate(timestamp: String): String {

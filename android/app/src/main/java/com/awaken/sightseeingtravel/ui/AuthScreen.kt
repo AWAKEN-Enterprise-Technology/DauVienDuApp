@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -23,10 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoStories
-import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -51,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -169,7 +166,7 @@ internal fun AuthScreen(
                 IconButton(
                     onClick = { onLanguageChange(if (isEn) "vi" else "en") },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .background(Color.White.copy(alpha = 0.88f), CircleShape)
                 ) {
                     Icon(
@@ -198,34 +195,17 @@ internal fun AuthScreen(
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    text = "Dấu Viễn Du",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = AuthPalette.ink,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (isEn) "Travel deeper. Discover the stories within." else "Đi để chạm vào chiều sâu văn hóa.",
+                    text = if (isEn) "Discover Vietnam through places and stories." else "Khám phá Việt Nam qua từng điểm đến và câu chuyện.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = AuthPalette.muted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 7.dp, bottom = 20.dp)
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AuthFeature(Icons.Filled.LocationOn, if (isEn) "Places" else "Điểm đến", Modifier.weight(1f))
-                    AuthFeature(Icons.Filled.AutoStories, if (isEn) "Stories" else "Câu chuyện", Modifier.weight(1f))
-                    AuthFeature(Icons.Filled.Explore, "AR", Modifier.weight(1f))
-                }
-
-                Spacer(Modifier.height(26.dp))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(26.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+                    colors = CardDefaults.cardColors(containerColor = BrandColors.Surface)
                 ) {
                     Column(
                         modifier = Modifier.padding(22.dp),
@@ -237,14 +217,9 @@ internal fun AuthScreen(
                             fontWeight = FontWeight.Bold,
                             color = AuthPalette.ink
                         )
-                        Text(
-                            text = if (isEn) "Create an account to save places and unlock local stories." else "Tạo tài khoản để lưu điểm đến và khám phá những câu chuyện địa phương.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = AuthPalette.muted
-                        )
                         Button(
                             onClick = { page = AuthPage.REGISTER; localError = null; onClearError() },
-                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AuthPalette.brick)
                         ) {
@@ -256,11 +231,11 @@ internal fun AuthScreen(
                         }
                         OutlinedButton(
                             onClick = { page = AuthPage.SIGN_IN; localError = null; onClearError() },
-                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Text(
-                                text = if (isEn) "I already have an account · Sign in" else "Đã có tài khoản · Đăng nhập",
+                                text = if (isEn) "Sign in" else "Đăng nhập",
                                 color = AuthPalette.teal,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -345,25 +320,6 @@ internal fun AuthScreen(
                     }
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun AuthFeature(icon: ImageVector, label: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = Color.White.copy(alpha = 0.82f)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, contentDescription = null, tint = AuthPalette.teal, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.size(5.dp))
-            Text(label, fontSize = 11.sp, color = AuthPalette.ink, fontWeight = FontWeight.Medium)
         }
     }
 }

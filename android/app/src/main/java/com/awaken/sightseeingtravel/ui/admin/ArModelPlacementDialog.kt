@@ -25,9 +25,10 @@ import com.awaken.sightseeingtravel.core.model.AdminPoiDto
 import com.awaken.sightseeingtravel.core.model.ArModelLibraryItemDto
 import com.awaken.sightseeingtravel.core.model.PlaceArModelRequest
 import com.awaken.sightseeingtravel.core.sensor.LocationAndOrientationTracker
+import com.awaken.sightseeingtravel.core.sensor.DeviceSpatialPose
 import com.awaken.sightseeingtravel.ui.BrandColors
 import com.google.ar.core.Plane
-import com.google.ar.core.Pose
+import com.awaken.sightseeingtravel.ui.ar.ArWorldAlignment
 import com.google.ar.core.TrackingState
 import io.github.sceneview.ar.ARScene
 import io.github.sceneview.ar.node.AnchorNode
@@ -49,7 +50,6 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 private const val PlacementEarthRadiusMeters = 6_371_000.0
-private const val MaxPlacementGpsAccuracyMeters = 15f
 
 private data class PlacedGeoPoint(
     val azimuthDegrees: Float,
@@ -61,11 +61,7 @@ private data class PlacedGeoPoint(
 @Composable
 fun ArModelPlacementDialog(
     poi: AdminPoiDto,
-    currentLatitude: Double,
-    currentLongitude: Double,
-    hasFreshGpsFix: Boolean,
-    gpsAccuracyMeters: Float,
-    currentAzimuthDegrees: Float,
+    spatialPose: DeviceSpatialPose,
     onLoadLibrary: suspend () -> List<ArModelLibraryItemDto>,
     onSave: suspend (PlaceArModelRequest) -> String?,
     onDismiss: () -> Unit
@@ -86,10 +82,14 @@ fun ArModelPlacementDialog(
     var sessionError by remember(poi.id) { mutableStateOf<String?>(null) }
     var placedPoint by remember(poi.id) { mutableStateOf<PlacedGeoPoint?>(null) }
     var modelName by remember(poi.id) { mutableStateOf("") }
-    var modelHeadingDegrees by remember(poi.id) { mutableFloatStateOf(normalizeHeading(currentAzimuthDegrees)) }
+    var modelHeadingDegrees by remember(poi.id) {
+        mutableFloatStateOf(normalizeHeading(spatialPose.trueCameraHeadingDegrees ?: 0f))
+    }
     var isSaving by remember(poi.id) { mutableStateOf(false) }
     var saveError by remember(poi.id) { mutableStateOf<String?>(null) }
     var isSessionTracking by remember(poi.id) { mutableStateOf(false) }
+    var hasPlacementFix by remember(poi.id) { mutableStateOf(false) }
+    val gpsRequirement = "Chờ mẫu GPS thực không quá 10 giây, sai số tối đa 15 m."
     var modelMenuExpanded by remember(poi.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -124,13 +124,11 @@ fun ArModelPlacementDialog(
         isLoadingModel = false
     }
 
+    var previewAlignment by remember { mutableStateOf<ArWorldAlignment?>(null) }
     SideEffect {
-        previewModelNode?.rotation = Rotation(
-            y = LocationAndOrientationTracker.signedAngleDeltaDegrees(
-                currentAzimuthDegrees,
-                modelHeadingDegrees
-            )
-        )
+        previewAlignment?.let { world ->
+            previewModelNode?.worldRotation = Rotation(y = world.modelYawDegrees(modelHeadingDegrees))
+        }
     }
 
     DisposableEffect(Unit) {
@@ -185,9 +183,11 @@ fun ArModelPlacementDialog(
                     },
                     onSessionUpdated = sessionUpdated@ { session, frame ->
                         isSessionTracking = frame.camera.trackingState == TrackingState.TRACKING
+                        hasPlacementFix = spatialPose.hasArLocationFix
                         val tap = pendingTap.getAndSet(null) ?: return@sessionUpdated
-                        if (!hasFreshGpsFix || gpsAccuracyMeters > MaxPlacementGpsAccuracyMeters) {
-                            placementError = "Cần GPS thật với sai số không quá 15 m để lưu đúng vị trí vật thể."
+                        if (!isSessionTracking) return@sessionUpdated
+                        if (!hasPlacementFix) {
+                            placementError = gpsRequirement
                             return@sessionUpdated
                         }
                         if (modelInstance == null) {
@@ -213,22 +213,17 @@ fun ArModelPlacementDialog(
                             val targetTranslation = floorHit.hitPose.translation
                             val deltaX = targetTranslation[0] - cameraTranslation[0]
                             val deltaZ = targetTranslation[2] - cameraTranslation[2]
-                            val forward = cameraPose.rotateVector(floatArrayOf(0f, 0f, -1f))
-                            val right = cameraPose.rotateVector(floatArrayOf(1f, 0f, 0f))
-                            val forwardLength = hypot(forward[0].toDouble(), forward[2].toDouble()).coerceAtLeast(0.001)
-                            val rightLength = hypot(right[0].toDouble(), right[2].toDouble()).coerceAtLeast(0.001)
-                            val forwardMeters = (deltaX.toDouble() * forward[0] + deltaZ.toDouble() * forward[2]) / forwardLength
-                            val rightMeters = (deltaX.toDouble() * right[0] + deltaZ.toDouble() * right[2]) / rightLength
-                            val horizontalDistance = hypot(rightMeters.toDouble(), forwardMeters.toDouble())
-                            if (horizontalDistance < 0.4 || horizontalDistance > 50.0) {
+                            val world = spatialPose.trueCameraHeadingDegrees?.let {
+                                ArWorldAlignment.fromCamera(cameraPose, spatialPose.latitude, spatialPose.longitude, it)
+                            } ?: error("Giữ điện thoại thẳng để căn la bàn trước khi đặt.")
+                            val horizontalDistance = hypot(deltaX.toDouble(), deltaZ.toDouble())
+                            if (horizontalDistance !in 0.4..50.0) {
                                 error("Điểm đặt phải cách camera từ 0,4 đến 50 m.")
                             }
-
-                            val relativeBearing = Math.toDegrees(atan2(rightMeters.toDouble(), forwardMeters.toDouble()))
-                            val targetBearing = normalizeHeading(currentAzimuthDegrees + relativeBearing.toFloat())
+                            val targetBearing = world.bearingDegrees(deltaX, deltaZ)
                             val (targetLatitude, targetLongitude) = destinationCoordinate(
-                                currentLatitude,
-                                currentLongitude,
+                                spatialPose.latitude,
+                                spatialPose.longitude,
                                 targetBearing.toDouble(),
                                 horizontalDistance
                             )
@@ -260,24 +255,15 @@ fun ArModelPlacementDialog(
                             childNodes.toList().forEach { runCatching { it.destroy() } }
                             childNodes.clear()
 
-                            val placementAnchorPose = Pose(
-                                floorHit.hitPose.translation,
-                                cameraPose.rotationQuaternion
-                            )
-                            val anchorNode = AnchorNode(engine, session.createAnchor(placementAnchorPose))
+                            val anchorNode = AnchorNode(engine, floorHit.createAnchor())
                             val modelNode = ModelNode(
                                 modelInstance = modelInstance!!,
                                 scaleToUnits = 1.2f,
                                 centerOrigin = Position(y = -0.5f)
-                            ).apply {
-                                rotation = Rotation(
-                                    y = LocationAndOrientationTracker.signedAngleDeltaDegrees(
-                                        currentAzimuthDegrees,
-                                        modelHeadingDegrees
-                                    )
-                                )
-                            }
+                            )
                             anchorNode.addChildNode(modelNode)
+                            modelNode.worldRotation = Rotation(y = world.modelYawDegrees(modelHeadingDegrees))
+                            previewAlignment = world
                             childNodes.add(anchorNode)
                             previewModelNode = modelNode
                             placedPoint = point
@@ -390,9 +376,11 @@ fun ArModelPlacementDialog(
                         )
                     }
                     Text(
-                        text = if (hasFreshGpsFix) "GPS sai số khoảng ${gpsAccuracyMeters.toInt()} m (yêu cầu ≤15 m) • hướng ${currentAzimuthDegrees.toInt()}°"
-                        else "Đang chờ GPS thật để tính vị trí lưu",
-                        color = if (hasFreshGpsFix && gpsAccuracyMeters <= MaxPlacementGpsAccuracyMeters) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
+                        text = if (hasPlacementFix) {
+                            val heading = spatialPose.trueCameraHeadingDegrees?.toInt() ?: "—"
+                            "GPS sai số khoảng ${spatialPose.accuracyMeters.toInt()} m • hướng $heading°"
+                        } else gpsRequirement,
+                        color = if (hasPlacementFix) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
                     placementError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -405,6 +393,7 @@ fun ArModelPlacementDialog(
                         ) { Text("Hủy") }
                         Button(
                             onClick = {
+                                if (!isSessionTracking || !spatialPose.hasArLocationFix) return@Button
                                 val point = placedPoint ?: return@Button
                                 val item = selectedModel ?: return@Button
                                 if (modelName.isBlank()) {
@@ -431,7 +420,7 @@ fun ArModelPlacementDialog(
                             },
                             modifier = Modifier.weight(1.3f),
                             enabled = placedPoint != null && selectedModel != null && !isSaving && !isLoadingModel &&
-                                modelName.isNotBlank() && hasFreshGpsFix && gpsAccuracyMeters <= MaxPlacementGpsAccuracyMeters
+                                modelName.isNotBlank() && isSessionTracking && hasPlacementFix
                         ) {
                             if (isSaving) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)

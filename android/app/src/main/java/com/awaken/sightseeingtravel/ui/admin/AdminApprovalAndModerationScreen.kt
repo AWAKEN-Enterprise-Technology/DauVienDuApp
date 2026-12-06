@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,6 +31,7 @@ import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import com.awaken.sightseeingtravel.core.model.*
 import com.awaken.sightseeingtravel.core.sensor.LocationAndOrientationTracker
+import com.awaken.sightseeingtravel.core.sensor.DeviceSpatialPose
 import com.awaken.sightseeingtravel.ui.BrandColors
 import com.awaken.sightseeingtravel.ui.map.PoiCoordinatePickerDialog
 import com.awaken.sightseeingtravel.ui.ar.ArAnchorPlacementDialog
@@ -55,11 +57,7 @@ fun AdminApprovalAndModerationScreen(
     reportedPhotos: List<ModerationPhotoItemDto>,
     selectedStatusFilter: String?,
     selectedLanguage: String,
-    defaultLatitude: Double,
-    defaultLongitude: Double,
-    hasFreshGpsFix: Boolean,
-    gpsAccuracyMeters: Float,
-    currentAzimuthDegrees: Float,
+    spatialPose: DeviceSpatialPose,
     adminArCardsByPoi: Map<String, List<AdminArInfoCardDto>>,
     onCreateFixedArCard: suspend (String, UpsertArInfoCardRequest) -> String?,
     onLoadArModelLibrary: suspend () -> List<ArModelLibraryItemDto>,
@@ -77,6 +75,13 @@ fun AdminApprovalAndModerationScreen(
     onBackToMap: () -> Unit
 ) {
     val isSuperAdmin = currentUser?.isSuperAdmin == true
+    val isEnglish = selectedLanguage.equals("en", ignoreCase = true)
+    val defaultLatitude = spatialPose.latitude
+    val defaultLongitude = spatialPose.longitude
+    val hasFreshGpsFix = spatialPose.hasFreshGpsFix &&
+        !spatialPose.isSimulatedLocation && spatialPose.accuracyMeters <= 50f
+    val gpsAccuracyMeters = spatialPose.accuracyMeters
+    val currentAzimuthDegrees = spatialPose.trueCameraHeadingDegrees
     var activeTabIndex by remember { mutableIntStateOf(0) }
     var showCreatePoiDialog by remember { mutableStateOf(false) }
     var poiForEdit by remember { mutableStateOf<AdminPoiDto?>(null) }
@@ -123,44 +128,38 @@ fun AdminApprovalAndModerationScreen(
     }
 
     Scaffold(
+        containerColor = BrandColors.Paper,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text(
-                            text = if (isSuperAdmin) "SuperAdmin Governance Console" else "Admin Content Console",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            text = if (isEnglish) "Content management" else "Quản lý nội dung",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1
                         )
                         Text(
-                            text = "${currentUser?.displayName ?: "Staff"} • Role: ${currentUser?.role ?: "Admin"}",
-                            fontSize = 12.sp,
+                            text = if (isSuperAdmin) {
+                                if (isEnglish) "Super administrator" else "Quản trị cấp cao"
+                            } else {
+                                if (isEnglish) "Administrator" else "Quản trị viên"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBackToMap) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back to Map")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = if (isEnglish) "Back" else "Quay lại")
                     }
                 },
                 actions = {
-                    OutlinedButton(
-                        onClick = { showArModelCreationDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.ViewInAr, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Tạo vật thể 3D", fontSize = 12.sp, maxLines = 1)
+                    IconButton(onClick = { showArModelCreationDialog = true }) {
+                        Icon(Icons.Default.ViewInAr, if (isEnglish) "Create 3D model" else "Tạo vật thể 3D")
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Button(
-                        onClick = { showCreatePoiDialog = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.AddLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("New POI", fontSize = 13.sp)
+                    FilledTonalIconButton(onClick = { showCreatePoiDialog = true }) {
+                        Icon(Icons.Default.AddLocationAlt, if (isEnglish) "Add place" else "Thêm địa điểm")
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                 }
@@ -178,14 +177,14 @@ fun AdminApprovalAndModerationScreen(
                     onClick = { activeTabIndex = 0 },
                     text = {
                         val pendingCount = adminPois.count { it.parsedStatus == PoiStatus.PENDING_APPROVAL }
-                        Text("POI Approval Queue ($pendingCount Pending)")
+                        Text(if (isEnglish) "Places ($pendingCount)" else "Địa điểm ($pendingCount)")
                     }
                 )
                 Tab(
                     selected = activeTabIndex == 1,
                     onClick = { activeTabIndex = 1 },
                     text = {
-                        Text("Photo Moderation (${reportedPhotos.size})")
+                        Text(if (isEnglish) "Reports (${reportedPhotos.size})" else "Báo cáo ảnh (${reportedPhotos.size})")
                     }
                 )
             }
@@ -266,11 +265,7 @@ fun AdminApprovalAndModerationScreen(
         CreateFixedArCardDialog(
             poi = poi,
             selectedLanguage = selectedLanguage,
-            currentLatitude = defaultLatitude,
-            currentLongitude = defaultLongitude,
-            hasFreshGpsFix = hasFreshGpsFix,
-            gpsAccuracyMeters = gpsAccuracyMeters,
-            currentAzimuthDegrees = currentAzimuthDegrees,
+            spatialPose = spatialPose,
             onDismiss = { poiForFixedArCard = null },
             onSubmit = onCreateFixedArCard
         )
@@ -279,11 +274,7 @@ fun AdminApprovalAndModerationScreen(
     poiForModelPlacement?.let { poi ->
         ArModelPlacementDialog(
             poi = poi,
-            currentLatitude = defaultLatitude,
-            currentLongitude = defaultLongitude,
-            hasFreshGpsFix = hasFreshGpsFix,
-            gpsAccuracyMeters = gpsAccuracyMeters,
-            currentAzimuthDegrees = currentAzimuthDegrees,
+            spatialPose = spatialPose,
             onLoadLibrary = onLoadArModelLibrary,
             onSave = { request -> onPlaceExistingArModel(poi.id, request) },
             onDismiss = { poiForModelPlacement = null }
@@ -1119,11 +1110,7 @@ private data class CapturedArPlacement(
 private fun CreateFixedArCardDialog(
     poi: AdminPoiDto,
     selectedLanguage: String,
-    currentLatitude: Double,
-    currentLongitude: Double,
-    hasFreshGpsFix: Boolean,
-    gpsAccuracyMeters: Float,
-    currentAzimuthDegrees: Float,
+    spatialPose: DeviceSpatialPose,
     onDismiss: () -> Unit,
     onSubmit: suspend (String, UpsertArInfoCardRequest) -> String?
 ) {
@@ -1133,7 +1120,7 @@ private fun CreateFixedArCardDialog(
     var titleEn by remember { mutableStateOf("") }
     var contentVi by remember { mutableStateOf("") }
     var contentEn by remember { mutableStateOf("") }
-    var azimuthText by remember { mutableStateOf("${((currentAzimuthDegrees % 360f) + 360f) % 360f}") }
+    var azimuthText by remember { mutableStateOf((spatialPose.trueCameraHeadingDegrees ?: 0f).toString()) }
     var distanceText by remember { mutableStateOf("4") }
     var elevationText by remember { mutableStateOf("1.5") }
     var isSubmitting by remember { mutableStateOf(false) }
@@ -1152,13 +1139,14 @@ private fun CreateFixedArCardDialog(
     }
 
     val distanceToPoi = LocationAndOrientationTracker.calculateDistanceMeters(
-        currentLatitude,
-        currentLongitude,
+        spatialPose.latitude,
+        spatialPose.longitude,
         poi.latitude,
         poi.longitude
     )
-    val isAtPoi = hasFreshGpsFix && distanceToPoi <= poi.activationRadiusMeters + 20.0
-    val canCapturePlacement = isAtPoi && gpsAccuracyMeters <= 15f && distanceToPoi <= 50.0
+    val hasPlacementFix = spatialPose.hasArLocationFix
+    val canCapturePlacement = hasPlacementFix && distanceToPoi <= poi.activationRadiusMeters + 20.0 &&
+        distanceToPoi <= 50.0
     val azimuth = azimuthText.replace(',', '.').toDoubleOrNull()
     val anchorDistance = distanceText.replace(',', '.').toDoubleOrNull()
     val elevation = elevationText.replace(',', '.').toDoubleOrNull()
@@ -1199,12 +1187,9 @@ private fun CreateFixedArCardDialog(
                     } ?: if (canCapturePlacement) {
                         if (isEn) "Move near the POI, open the AR camera and tap the surface where the card should appear."
                         else "Đến gần POI, mở camera AR rồi chạm vào mặt phẳng tại nơi muốn hiển thị thẻ."
-                    } else if (!hasFreshGpsFix) {
-                        if (isEn) "Waiting for an accurate live GPS fix before saving an AR position."
-                        else "Cần GPS thực đủ chính xác trước khi lưu vị trí AR."
-                    } else if (gpsAccuracyMeters > 15f) {
-                        if (isEn) "Improve GPS accuracy to 15m or better before opening AR placement."
-                        else "Cần chờ GPS đạt sai số 15 m hoặc tốt hơn trước khi mở chế độ đặt AR."
+                    } else if (!hasPlacementFix) {
+                        if (isEn) "Wait for a live GPS fix no more than 10 seconds old with accuracy within 15 m."
+                        else "Chờ mẫu GPS thực không quá 10 giây, sai số tối đa 15 m."
                     } else if (distanceToPoi > 50.0) {
                         if (isEn) "The AR position must be within 50m of this POI."
                         else "Vị trí AR cần nằm trong phạm vi 50m quanh POI này."
@@ -1350,11 +1335,7 @@ private fun CreateFixedArCardDialog(
             title = if (isEn) "Place AR card" else "Đặt thẻ AR",
             poiLatitude = poi.latitude,
             poiLongitude = poi.longitude,
-            currentLatitude = currentLatitude,
-            currentLongitude = currentLongitude,
-            hasFreshGpsFix = hasFreshGpsFix,
-            gpsAccuracyMeters = gpsAccuracyMeters,
-            currentAzimuthDegrees = currentAzimuthDegrees,
+            spatialPose = spatialPose,
             maxDistanceFromPoiMeters = 50.0,
             minDistanceFromPoiMeters = 1.0,
             previewBitmap = placementPreviewBitmap!!,
@@ -1369,7 +1350,7 @@ private fun CreateFixedArCardDialog(
                 capturedPlacement = CapturedArPlacement(
                     latitude = placement.latitude,
                     longitude = placement.longitude,
-                    accuracyMeters = gpsAccuracyMeters,
+                    accuracyMeters = spatialPose.accuracyMeters,
                     azimuthDegrees = placement.poiAzimuthDegrees,
                     distanceMeters = placement.distanceFromPoiMeters.toDouble()
                 )
@@ -1512,7 +1493,7 @@ private fun CreatePoiDialog(
     defaultLongitude: Double,
     hasFreshGpsFix: Boolean,
     gpsAccuracyMeters: Float,
-    currentAzimuthDegrees: Float,
+    currentAzimuthDegrees: Float?,
     onDismiss: () -> Unit,
     onSubmit: (CreateOrUpdatePoiRequest, Uri?) -> Unit
 ) {
@@ -1542,7 +1523,7 @@ private fun CreatePoiDialog(
     var radiusText by remember(initialPoi?.id) { mutableStateOf(initialPoi?.activationRadiusMeters?.toString() ?: "60") }
     var arCardTitle by remember { mutableStateOf("Architectural Highlight") }
     var arCardBody by remember { mutableStateOf("360° Spatial AR Cultural Note anchored at this landmark.") }
-    var arCardAzimuth by remember { mutableStateOf("${((currentAzimuthDegrees % 360f) + 360f) % 360f}") }
+    var arCardAzimuth by remember { mutableStateOf("${(currentAzimuthDegrees ?: 0f)}") }
     var coverImageUri by remember(initialPoi?.id) { mutableStateOf<Uri?>(null) }
     val provinceChoices = remember(initialPoi?.province, officialProvinceNames) {
         (officialProvinceNames + listOfNotNull(
@@ -1820,14 +1801,14 @@ private fun CreatePoiDialog(
                     )
                     FilledTonalButton(
                         onClick = {
-                            arCardAzimuth = "${((currentAzimuthDegrees % 360f) + 360f) % 360f}"
+                            currentAzimuthDegrees?.let { arCardAzimuth = it.toString() }
                         },
-                        enabled = hasFreshGpsFix,
+                        enabled = hasFreshGpsFix && currentAzimuthDegrees != null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ghim theo hướng camera hiện tại (${currentAzimuthDegrees.roundToInt()}°)")
+                        Text("Ghim theo hướng camera hiện tại (${currentAzimuthDegrees?.roundToInt() ?: 0}°)")
                     }
                     OutlinedTextField(
                         value = arCardBody,

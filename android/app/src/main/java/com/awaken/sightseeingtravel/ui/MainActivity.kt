@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,12 +39,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,7 +110,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(
-                colorScheme = SightseeingColorScheme
+                colorScheme = SightseeingColorScheme,
+                typography = SightseeingTypography,
+                shapes = SightseeingShapes
             ) {
                 SightseeingTravelRootApp(viewModel = viewModel)
             }
@@ -162,11 +170,11 @@ private fun normalizePlacesFilter(value: String): String = when (value.trim().up
     else -> PoiCategoryLabels.normalize(value)
 }
 
-private fun poiCategoryEmoji(category: String): String = when (PoiCategoryLabels.normalize(category)) {
-    PoiCategoryLabels.FOOD_AND_DRINK -> "🍽️"
-    PoiCategoryLabels.TOURIST_ATTRACTION -> "📸"
-    PoiCategoryLabels.CULTURAL_HERITAGE -> "🏛️"
-    else -> "🗿"
+private fun poiCategoryIcon(category: String): ImageVector = when (PoiCategoryLabels.normalize(category)) {
+    PoiCategoryLabels.FOOD_AND_DRINK -> Icons.Default.Restaurant
+    PoiCategoryLabels.TOURIST_ATTRACTION -> Icons.Default.PhotoCamera
+    PoiCategoryLabels.CULTURAL_HERITAGE -> Icons.Default.AccountBalance
+    else -> Icons.Default.Place
 }
 
 private fun poiCategoryAccentColor(category: String): Color = when (PoiCategoryLabels.normalize(category)) {
@@ -184,7 +192,7 @@ fun SightseeingTravelRootApp(viewModel: SightseeingAppViewModel) {
 
     var currentDestination by remember { mutableStateOf(AppDestination.MAIN_TABS) }
     var accountManagementInitialRole by remember { mutableStateOf("Admin") }
-    var selectedTab by remember { mutableStateOf(MainBottomTab.HOME) }
+    var selectedTab by rememberSaveable { mutableStateOf(MainBottomTab.HOME) }
     var initialPlacesCategory by remember { mutableStateOf("ALL") }
     var recenterTrigger by remember { mutableIntStateOf(0) }
     var focusedPoiId by remember { mutableStateOf<String?>(null) }
@@ -353,11 +361,7 @@ fun SightseeingTravelRootApp(viewModel: SightseeingAppViewModel) {
                 reportedPhotos = uiState.reportedPhotos,
                 selectedStatusFilter = uiState.adminStatusFilter,
                 selectedLanguage = uiState.selectedLanguage,
-                defaultLatitude = spatialPose.latitude,
-                defaultLongitude = spatialPose.longitude,
-                hasFreshGpsFix = spatialPose.hasFreshGpsFix && !spatialPose.isSimulatedLocation && spatialPose.accuracyMeters <= 50f,
-                gpsAccuracyMeters = spatialPose.accuracyMeters,
-                currentAzimuthDegrees = spatialPose.azimuthDegrees,
+                spatialPose = spatialPose,
                 adminArCardsByPoi = uiState.adminArCardsByPoi,
                 onCreateFixedArCard = viewModel::createAdminArInfoCard,
                 onLoadArModelLibrary = viewModel::loadAdminArModelLibrary,
@@ -410,11 +414,14 @@ fun SightseeingTravelRootApp(viewModel: SightseeingAppViewModel) {
         }
 
         AppDestination.MAIN_TABS -> {
+            val tabStates = rememberSaveableStateHolder()
+            val usesLargeTabLabels = LocalDensity.current.fontScale >= 1.5f
             Scaffold(
                 bottomBar = {
                     NavigationBar(
-                        containerColor = BrandColors.Paper,
-                        tonalElevation = 8.dp
+                        modifier = if (usesLargeTabLabels) Modifier.heightIn(min = 112.dp) else Modifier,
+                        containerColor = BrandColors.Surface,
+                        tonalElevation = 0.dp
                     ) {
                         MainBottomTab.entries.forEach { tab ->
                             val isSelected = selectedTab == tab
@@ -424,14 +431,17 @@ fun SightseeingTravelRootApp(viewModel: SightseeingAppViewModel) {
                                 icon = {
                                     Icon(
                                         imageVector = tab.icon,
-                                        contentDescription = if (isEn) tab.titleEn else tab.titleVi
+                                        contentDescription = null
                                     )
                                 },
                                 label = {
                                     Text(
                                         text = if (isEn) tab.titleEn else tab.titleVi,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 11.5.sp
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = if (usesLargeTabLabels) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
@@ -451,6 +461,7 @@ fun SightseeingTravelRootApp(viewModel: SightseeingAppViewModel) {
                         .fillMaxSize()
                         .padding(bottom = innerPadding.calculateBottomPadding())
                 ) {
+                    tabStates.SaveableStateProvider(selectedTab.name) {
                     when (selectedTab) {
                         MainBottomTab.HOME -> {
                             HomeTabScreen(
@@ -546,6 +557,7 @@ fun SightseeingTravelRootApp(viewModel: SightseeingAppViewModel) {
                                 onLogout = { viewModel.logout() }
                             )
                         }
+                    }
                     }
                 }
             }
@@ -758,30 +770,21 @@ private fun HomeTabScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
             Text(
-                text = if (isEn) "CULTURAL DISCOVERY" else "KHÁM PHÁ GẦN BẠN",
-                color = BrandColors.Terracotta,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.4.sp
-            )
-            Text(
-                text = if (isEn) "Vietnam's\nCultural Heritage" else "Di sản\nViệt Nam",
+                text = if (isEn) "Discover Vietnam" else "Khám phá Việt Nam",
                 color = BrandColors.Primary,
-                fontSize = 34.sp,
-                lineHeight = 38.sp,
+                style = MaterialTheme.typography.headlineLarge,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Serif
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (uiState.currentUser != null) {
-                    if (isEn) "A story is waiting nearby, ${uiState.currentUser.displayName}." else "Một câu chuyện đang chờ bạn khám phá, ${uiState.currentUser.displayName}."
+                    if (isEn) "Welcome, ${uiState.currentUser.displayName}." else "Xin chào, ${uiState.currentUser.displayName}."
                 } else {
                     if (isEn) "Places rich in character, stories that stay with you." else "Những điểm đến giàu bản sắc, những câu chuyện còn mãi."
                 },
                 color = BrandColors.MutedText,
-                fontSize = 14.sp,
-                lineHeight = 20.sp
+                style = MaterialTheme.typography.bodyLarge
             )
         }
 
@@ -789,17 +792,12 @@ private fun HomeTabScreen(
             Card(
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = BrandColors.Surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Column {
                     Box(modifier = Modifier.fillMaxWidth().height(224.dp)) {
-                        AsyncImage(
-                            model = featuredPoi.coverImageUrl,
-                            contentDescription = featuredPoi.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        PoiCover(featuredPoi)
                         Surface(
                             color = BrandColors.Primary.copy(alpha = 0.92f),
                             shape = RoundedCornerShape(bottomEnd = 14.dp),
@@ -908,17 +906,13 @@ private fun HomeTabScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (uiState.currentUser.isSuperAdmin) {
-                                if (isEn) "SuperAdmin Governance Console" else "Bảng Chủ Quản - Duyệt Địa Điểm & Kiểm Duyệt Ảnh"
-                            } else {
-                                if (isEn) "Admin POI & Moderation Console" else "Bảng Quản Trị Viên - Tạo Pin & Kiểm Duyệt"
-                            },
+                            text = if (isEn) "Content management" else "Quản lý nội dung",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 14.sp,
                             color = BrandColors.Primary
                         )
                         Text(
-                            text = if (isEn) "Tap to manage map pins, AR cards, and community photos" else "Chạm để quản lý địa điểm (Pin), thẻ AR và duyệt ảnh cộng đồng",
+                            text = if (isEn) "Places, AR and photo reports" else "Địa điểm, AR và báo cáo ảnh",
                             fontSize = 12.sp,
                             color = BrandColors.PrimaryDeep
                         )
@@ -943,10 +937,11 @@ private fun HomeTabScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isEn) "Food & Dining Within 15km (Ăn uống)" else "Địa Điểm Ăn Uống Quanh Bạn (≤ 15km)",
+                text = if (isEn) "Food near you" else "Ăn uống gần bạn",
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 17.sp,
-                color = BrandColors.Text
+                color = BrandColors.Text,
+                modifier = Modifier.weight(1f)
             )
             TextButton(onClick = { onNavigateToPlacesTab("FOOD") }) {
                 Text(if (isEn) "See All" else "Xem tất cả")
@@ -1009,6 +1004,29 @@ private fun HomeTabScreen(
 }
 
 @Composable
+private fun PoiCover(pin: PoiPinSummaryDto) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(
+            Brush.linearGradient(listOf(BrandColors.Sand, BrandColors.Cream))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(R.drawable.tem_do_gach),
+            contentDescription = null,
+            modifier = Modifier.size(58.dp),
+            alpha = 0.22f
+        )
+        AsyncImage(
+            model = pin.coverImageUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
 private fun PoiFeaturedHorizontalCard(
     pin: PoiPinSummaryDto,
     spatialPose: DeviceSpatialPose,
@@ -1038,12 +1056,7 @@ private fun PoiFeaturedHorizontalCard(
                     .fillMaxWidth()
                     .height(140.dp)
             ) {
-                AsyncImage(
-                    model = pin.coverImageUrl,
-                    contentDescription = pin.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                PoiCover(pin)
                 Surface(
                     color = if (isUnlocked) BrandColors.Terracotta else if (isFood) BrandColors.Terracotta else BrandColors.PrimaryDeep.copy(alpha = 0.82f),
                     shape = RoundedCornerShape(10.dp),
@@ -1172,7 +1185,7 @@ private fun HomeStatCard(
 private fun PlacesCategoryChip(
     selected: Boolean,
     label: String,
-    icon: String,
+    icon: ImageVector,
     count: Int,
     accent: Color,
     onClick: () -> Unit,
@@ -1181,32 +1194,15 @@ private fun PlacesCategoryChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(icon, fontSize = 14.sp)
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = label,
-                    modifier = Modifier.weight(1f),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(count.toString(), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-            }
-        },
+        leadingIcon = { Icon(icon, null, modifier = Modifier.size(18.dp)) },
+        label = { Text("$label ($count)", style = MaterialTheme.typography.labelLarge) },
         colors = FilterChipDefaults.filterChipColors(
             containerColor = BrandColors.Surface,
             labelColor = BrandColors.MutedText,
             selectedContainerColor = accent.copy(alpha = 0.14f),
             selectedLabelColor = accent
         ),
-        modifier = modifier
+        modifier = modifier.heightIn(min = 44.dp)
     )
 }
 
@@ -1222,7 +1218,7 @@ private fun PlacesDirectoryTabScreen(
     onRefreshPois: () -> Unit
 ) {
     val isEn = uiState.selectedLanguage.equals("en", ignoreCase = true)
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by remember(initialCategory) {
         mutableStateOf(normalizePlacesFilter(initialCategory))
     }
@@ -1283,9 +1279,9 @@ private fun PlacesDirectoryTabScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isEn) "Places & Dining" else "Địa Điểm & Ăn Uống",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 19.sp,
+                            text = if (isEn) "Places" else "Địa điểm",
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.SemiBold,
                             color = BrandColors.PrimaryDeep
                         )
                         Text(
@@ -1303,7 +1299,7 @@ private fun PlacesDirectoryTabScreen(
                     IconButton(onClick = onRefreshPois) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh",
+                            contentDescription = if (isEn) "Refresh places" else "Tải lại địa điểm",
                             tint = BrandColors.Primary
                         )
                     }
@@ -1316,8 +1312,8 @@ private fun PlacesDirectoryTabScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            if (isEn) "Search food, heritage..."
-                            else "Tìm Ăn Uống, Di sản..."
+                            if (isEn) "Search places"
+                            else "Tìm địa điểm"
                         )
                     },
                     leadingIcon = {
@@ -1337,63 +1333,48 @@ private fun PlacesDirectoryTabScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                Row(
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
                     PlacesCategoryChip(
                         selected = selectedCategory == "ALL",
                         label = if (isEn) "All places" else "Tất cả",
-                        icon = "📍",
+                        icon = Icons.Default.Place,
                         count = poisWithin15Km.size,
                         accent = BrandColors.Primary,
                         onClick = {
                             selectedCategory = "ALL"
                             onCategoryChanged("ALL")
-                        },
-                        modifier = Modifier.weight(1f)
+                        }
                     )
+                    }
+                    item {
                     PlacesCategoryChip(
                         selected = selectedCategory == "AR_READY",
                         label = if (isEn) "AR unlocked" else "Đã mở AR",
-                        icon = "✨",
+                        icon = Icons.Default.ViewInAr,
                         count = arReadyCount,
                         accent = BrandColors.Terracotta,
                         onClick = {
                             selectedCategory = "AR_READY"
                             onCategoryChanged("AR_READY")
-                        },
-                        modifier = Modifier.weight(1f)
+                        }
                     )
-                }
-
-                Text(
-                    text = if (isEn) "Browse by category" else "Danh mục địa điểm",
-                    fontSize = 12.sp,
-                    color = BrandColors.PrimaryDeep,
-                    fontWeight = FontWeight.Bold
-                )
-
-                PoiCategoryLabels.values.chunked(2).forEach { rowCategories ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rowCategories.forEach { category ->
+                    }
+                    items(PoiCategoryLabels.values.toList(), key = { it }) { category ->
                             PlacesCategoryChip(
                                 selected = selectedCategory == category,
                                 label = PoiCategoryLabels.label(category, if (isEn) "en" else "vi"),
-                                icon = poiCategoryEmoji(category),
+                                icon = poiCategoryIcon(category),
                                 count = categoryCounts[category] ?: 0,
                                 accent = poiCategoryAccentColor(category),
                                 onClick = {
                                     selectedCategory = category
                                     onCategoryChanged(category)
-                                },
-                                modifier = Modifier.weight(1f)
+                                }
                             )
-                        }
-                        if (rowCategories.size == 1) Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -1423,12 +1404,7 @@ private fun PlacesDirectoryTabScreen(
                                 .fillMaxWidth()
                                 .height(160.dp)
                         ) {
-                            AsyncImage(
-                                model = pin.coverImageUrl,
-                                contentDescription = pin.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            PoiCover(pin)
                             Surface(
                                 color = categoryAccent.copy(alpha = 0.94f),
                                 shape = RoundedCornerShape(8.dp),
@@ -1440,7 +1416,7 @@ private fun PlacesDirectoryTabScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
-                                    Text(poiCategoryEmoji(pin.category), fontSize = 12.sp)
+                                    Icon(poiCategoryIcon(pin.category), null, tint = Color.White, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = PoiCategoryLabels.label(pin.category, if (isEn) "en" else "vi"),
@@ -1577,12 +1553,29 @@ private fun ExploreMapTabContent(
     val isEn = uiState.selectedLanguage.equals("en", ignoreCase = true)
     var mapBearingDegrees by remember { mutableFloatStateOf(0f) }
     var compassResetTrigger by remember { mutableIntStateOf(0) }
+    var mapSearch by rememberSaveable { mutableStateOf("") }
+    val uriHandler = LocalUriHandler.current
+    val focusManager = LocalFocusManager.current
+    val query = mapSearch.trim()
+    val matchingPlaces = remember(uiState.nearbyPois, query, uiState.selectedLanguage) {
+        if (query.isEmpty()) uiState.nearbyPois else uiState.nearbyPois.filter { poi ->
+            poi.title.contains(query, ignoreCase = true) ||
+                PoiCategoryLabels.label(poi.category, uiState.selectedLanguage).contains(query, ignoreCase = true)
+        }
+    }
+    val selectedPlaceId = uiState.selectedPoiDetail?.id ?: focusedPoiId
+    val mapPlaces = when {
+        uiState.navigationTarget != null -> uiState.nearbyPois
+        selectedPlaceId == null || matchingPlaces.any { it.id == selectedPlaceId } -> matchingPlaces
+        else -> matchingPlaces + uiState.nearbyPois.filter { it.id == selectedPlaceId }
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 1. MapLibre + OpenFreeMap dark vector tile navigation map
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val poiPanelHeight = (maxHeight * 0.56f).coerceAtMost(430.dp)
+        // 1. MapLibre + OpenFreeMap light vector map
         OpenFreeMapComposeView(
             spatialPose = spatialPose,
-            pois = uiState.nearbyPois,
+            pois = mapPlaces,
             selectedPoiId = focusedPoiId ?: uiState.selectedPoiDetail?.id,
             recenterTrigger = recenterTrigger,
             focusedPoiId = focusedPoiId,
@@ -1597,6 +1590,7 @@ private fun ExploreMapTabContent(
                 "${it.poiId}:${uiState.navigationTravelMode.apiValue}"
             },
             onPoiMarkerClick = { tappedPin ->
+                focusManager.clearFocus()
                 onSelectPoi(tappedPin)
             },
             modifier = Modifier.fillMaxSize()
@@ -1609,17 +1603,47 @@ private fun ExploreMapTabContent(
                 .statusBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
+            if (uiState.navigationTarget == null) {
+                OutlinedTextField(
+                    value = mapSearch,
+                    onValueChange = { mapSearch = it },
+                    label = { Text(if (isEn) "Search this area" else "Tìm trong khu vực") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (mapSearch.isNotEmpty()) {
+                            IconButton(onClick = { mapSearch = "" }) {
+                                Icon(Icons.Default.Clear, if (isEn) "Clear search" else "Xóa tìm kiếm")
+                            }
+                        } else {
+                            Image(
+                                painter = painterResource(R.drawable.tem_do_gach),
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = BrandColors.Surface,
+                        unfocusedContainerColor = BrandColors.Surface
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+            }
             Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = if (uiState.navigationTarget != null) Color(0xEC111B2B) else BrandColors.Paper.copy(alpha = 0.97f),
-                shadowElevation = 8.dp,
+                shape = RoundedCornerShape(18.dp),
+                color = if (uiState.navigationTarget != null) BrandColors.Paper else BrandColors.Surface,
+                shadowElevation = 3.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    uiState.navigationTarget?.let { target ->
+                      Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(
                             painter = painterResource(R.drawable.tem_do_gach),
                             contentDescription = "Dấu Viễn Du",
@@ -1629,17 +1653,13 @@ private fun ExploreMapTabContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 "Dấu Viễn Du",
-                                color = if (uiState.navigationTarget != null) Color(0xFFFFF1DC) else BrandColors.Primary,
+                                color = BrandColors.Primary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                uiState.navigationTarget?.title ?: if (isEn) {
-                                    "${uiState.nearbyPois.size} nearby places"
-                                } else {
-                                    "${uiState.nearbyPois.size} địa điểm quanh bạn"
-                                },
-                                color = if (uiState.navigationTarget != null) Color(0xFFB6C3D3) else BrandColors.MutedText,
+                                target.title,
+                                color = BrandColors.MutedText,
                                 fontSize = 11.sp
                             )
                         }
@@ -1649,33 +1669,41 @@ private fun ExploreMapTabContent(
                         ) {
                             Text(
                                 if (isEn) "EN" else "VI",
-                                color = if (uiState.navigationTarget != null) Color(0xFF2AD7E5) else BrandColors.Primary,
+                                color = BrandColors.MutedText,
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                      }
                     }
 
                     if (uiState.navigationTarget == null) {
-                        if (uiState.nearbyPois.isEmpty()) {
+                        if (matchingPlaces.isEmpty()) {
                             Text(
-                                if (isEn) "No nearby places" else "Chưa có địa điểm gần đây",
+                                if (query.isEmpty()) {
+                                    if (isEn) "No nearby places" else "Chưa có địa điểm gần đây"
+                                } else {
+                                    if (isEn) "No matching places" else "Không tìm thấy địa điểm phù hợp"
+                                },
                                 color = BrandColors.MutedText,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 8.dp)
                             )
                         } else {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(uiState.nearbyPois, key = { it.id }) { poi ->
+                                items(matchingPlaces, key = { it.id }) { poi ->
                                     val chipShape = RoundedCornerShape(16.dp)
                                     Surface(
                                         modifier = Modifier
                                             .clip(chipShape)
-                                            .clickable { onSelectPoi(poi) },
+                                            .clickable {
+                                                focusManager.clearFocus()
+                                                onSelectPoi(poi)
+                                            },
                                         shape = chipShape,
                                         color = BrandColors.Cream
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
@@ -1734,11 +1762,24 @@ private fun ExploreMapTabContent(
                 }
             }
 
+            Surface(
+                onClick = { uriHandler.openUri("https://www.openstreetmap.org/copyright") },
+                modifier = Modifier.align(Alignment.Start).padding(top = 6.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = BrandColors.Surface
+            ) {
+                Text(
+                    "© OpenStreetMap contributors",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = BrandColors.PrimaryDeep,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
         }
 
         val gpsButtonBottomPadding = when {
             uiState.navigationTarget != null -> 300.dp
-            uiState.selectedPoiDetail != null -> 340.dp
+            uiState.selectedPoiDetail != null -> poiPanelHeight + 12.dp
             else -> 20.dp
         }
         val normalizedMapBearing = ((mapBearingDegrees % 360f) + 360f) % 360f
@@ -1833,7 +1874,7 @@ private fun ExploreMapTabContent(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 shape = RoundedCornerShape(24.dp),
-                color = Color(0xF2111B2B),
+                color = BrandColors.Surface,
                 shadowElevation = 12.dp
             ) {
                 Column(
@@ -1844,7 +1885,7 @@ private fun ExploreMapTabContent(
                         Icon(
                             imageVector = Icons.Default.Directions,
                             contentDescription = null,
-                            tint = Color(0xFF2AD7E5),
+                            tint = BrandColors.Terracotta,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1853,13 +1894,13 @@ private fun ExploreMapTabContent(
                                 text = navigationStatus.uppercase(),
                                 fontSize = 9.sp,
                                 letterSpacing = 0.8.sp,
-                                color = Color(0xFF9FB0C4),
+                                color = BrandColors.MutedText,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = target.title,
                                 fontSize = 15.sp,
-                                color = Color(0xFFFFF1DC),
+                                color = BrandColors.PrimaryDeep,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1872,7 +1913,7 @@ private fun ExploreMapTabContent(
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = if (isEn) "End route" else "Kết thúc dẫn đường",
-                                tint = Color(0xFFB6C3D3)
+                                tint = BrandColors.MutedText
                             )
                         }
                     }
@@ -1887,88 +1928,81 @@ private fun ExploreMapTabContent(
                         uiState.isCalculatingRoute -> {
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth(),
-                                color = Color(0xFF2AD7E5),
-                                trackColor = Color(0xFF29364A)
+                                color = BrandColors.Terracotta,
+                                trackColor = BrandColors.Sand
                             )
                             Text(
                                 text = if (isEn) "Calculating the route…" else "Đang tính tuyến đường…",
                                 fontSize = 12.sp,
-                                color = Color(0xFFB6C3D3)
+                                color = BrandColors.MutedText
                             )
                         }
                         uiState.navigationError != null -> {
                             Text(
                                 text = uiState.navigationError,
                                 fontSize = 12.sp,
-                                color = Color(0xFFFF9A87)
+                                color = BrandColors.Error
                             )
                         }
                         route != null -> {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    if (isEn) "Start" else "Xuất phát",
+                                    modifier = Modifier.weight(1f),
+                                    color = BrandColors.MutedText,
+                                    fontSize = 12.sp
+                                )
+                                Surface(color = BrandColors.Cream, shape = RoundedCornerShape(50)) {
                                     Text(
-                                        text = "${(progress * 100).roundToInt()}%",
-                                        fontSize = 34.sp,
-                                        lineHeight = 36.sp,
-                                        color = Color(0xFFFFF1DC),
+                                        "${if (hasArrived) 100 else (progress * 100).roundToInt().coerceAtMost(99)}%",
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        color = BrandColors.Primary,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    Text(
-                                        text = if (isEn) "ROUTE COMPLETE" else "ĐÃ HOÀN THÀNH",
-                                        fontSize = 9.sp,
-                                        letterSpacing = 0.7.sp,
-                                        color = Color(0xFF9FB0C4),
-                                        fontWeight = FontWeight.Medium
-                                    )
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = if (isEn) "REMAINING" else "CÒN LẠI",
-                                        fontSize = 9.sp,
-                                        letterSpacing = 0.7.sp,
-                                        color = Color(0xFF9FB0C4)
-                                    )
-                                    Text(
-                                        text = formatDistanceLabel(remainingDistanceMeters ?: 0.0),
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF2AD7E5)
-                                    )
-                                    Text(
-                                        text = if (hasArrived) {
-                                            if (isEn) "0 min" else "0 phút"
-                                        } else {
-                                            formatDurationLabel(remainingDurationSeconds ?: 0.0, isEn)
-                                        },
-                                        fontSize = 12.sp,
-                                        color = Color(0xFFCFD8E5)
-                                    )
-                                }
+                                Text(
+                                    if (isEn) "Destination" else "Điểm đến",
+                                    modifier = Modifier.weight(1f),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                    color = BrandColors.MutedText,
+                                    fontSize = 12.sp
+                                )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF2B384D))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = BrandColors.Terracotta,
+                                trackColor = BrandColors.Sand
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(progress)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color(0xFF2AD7E5))
+                                Text(
+                                    formatDistanceLabel(remainingDistanceMeters ?: 0.0) +
+                                        if (isEn) " left" else " còn lại",
+                                    color = BrandColors.PrimaryDeep,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    if (hasArrived) {
+                                        if (isEn) "0 min" else "0 phút"
+                                    } else {
+                                        formatDurationLabel(remainingDurationSeconds ?: 0.0, isEn)
+                                    },
+                                    color = BrandColors.PrimaryDeep,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
                         else -> Text(
                             text = if (isEn) "Preparing route…" else "Đang chuẩn bị tuyến…",
                             fontSize = 12.sp,
-                            color = Color(0xFFB6C3D3)
+                            color = BrandColors.MutedText
                         )
                     }
 
@@ -1983,8 +2017,8 @@ private fun ExploreMapTabContent(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = Color(0xFF25354B),
-                                    contentColor = Color(0xFFE6F2FF)
+                                    containerColor = BrandColors.Primary,
+                                    contentColor = BrandColors.Paper
                                 ),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
@@ -2013,13 +2047,13 @@ private fun ExploreMapTabContent(
                             Icon(
                                 Icons.Default.Refresh,
                                 contentDescription = null,
-                                tint = Color(0xFF2AD7E5),
+                                tint = BrandColors.Terracotta,
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 if (isEn) "Recalculate" else "Tính lại tuyến",
-                                color = Color(0xFFCFD8E5),
+                                color = BrandColors.Text,
                                 fontSize = 12.sp
                             )
                         }
@@ -2062,7 +2096,8 @@ private fun ExploreMapTabContent(
                 onClose = {
                     viewModel.clearSelectedPoi()
                 },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier.align(Alignment.BottomCenter),
+                maxPanelHeight = poiPanelHeight
             )
         }
     }
@@ -2084,7 +2119,7 @@ private fun NavigationTravelModeSelector(
             val isSelected = selectedMode == mode
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (isSelected) Color(0xFF234256) else Color(0xFF1B273A),
+                color = if (isSelected) BrandColors.Cream else BrandColors.Paper,
                 modifier = Modifier
                     .weight(1f)
                     .clickable { onSelect(mode) }
@@ -2097,7 +2132,7 @@ private fun NavigationTravelModeSelector(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (isSelected) Color(0xFF2AD7E5) else Color(0xFF9FB0C4),
+                        tint = if (isSelected) BrandColors.Terracotta else BrandColors.MutedText,
                         modifier = Modifier.size(17.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
@@ -2105,7 +2140,7 @@ private fun NavigationTravelModeSelector(
                         text = label,
                         fontSize = 11.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) Color(0xFFE6F9FB) else Color(0xFFB6C3D3),
+                        color = if (isSelected) BrandColors.Primary else BrandColors.MutedText,
                         maxLines = 1
                     )
                 }
@@ -2144,9 +2179,9 @@ private fun InfoAndProfileTabScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = if (isEn) "Information & Account" else "Thông Tin & Tài Khoản",
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 22.sp,
+            text = if (isEn) "Account" else "Tài khoản",
+            style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.SemiBold,
             color = BrandColors.PrimaryDeep
         )
 
@@ -2183,8 +2218,8 @@ private fun InfoAndProfileTabScreen(
                             color = BrandColors.PrimaryDeep
                         )
                         Text(
-                            text = "ID: ${user?.email ?: "-"}",
-                            fontSize = 13.sp,
+                            text = user?.email.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = BrandColors.MutedText
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -2193,7 +2228,11 @@ private fun InfoAndProfileTabScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "Role: ${user?.role ?: "Tourist"}",
+                                text = when {
+                                    user?.isSuperAdmin == true -> if (isEn) "Super administrator" else "Quản trị cấp cao"
+                                    user?.isAdminOrSuperAdmin == true -> if (isEn) "Administrator" else "Quản trị viên"
+                                    else -> if (isEn) "Traveler" else "Du khách"
+                                },
                                 color = BrandColors.Terracotta,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -2205,28 +2244,21 @@ private fun InfoAndProfileTabScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Text(
-                    text = if (isEn) "Sign in with the email and password registered on this server." else "Đăng nhập bằng email và mật khẩu đã đăng ký trên máy chủ.",
-                    fontSize = 12.5.sp,
-                    color = BrandColors.MutedText
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onOpenAccountModal,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.SwitchAccount, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isEn) "Enter Email & Password" else "Nhập Email và mật khẩu")
+                        Text(if (isEn) "Switch account" else "Đổi tài khoản")
                     }
 
                     if (user != null) {
                         OutlinedButton(
                             onClick = onLogout,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandColors.Error)
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandColors.Error),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -2455,7 +2487,8 @@ private fun PoiCulturalStoryCard(
     onOpenArCamera: () -> Unit,
     onToggleLikePhoto: (String) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    maxPanelHeight: androidx.compose.ui.unit.Dp = 430.dp
 ) {
     val isEn = selectedLanguage.equals("en", ignoreCase = true)
     val isFood = isFoodCategory(detail.category)
@@ -2467,7 +2500,7 @@ private fun PoiCulturalStoryCard(
         shadowElevation = 16.dp,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = 430.dp)
+            .heightIn(max = maxPanelHeight)
     ) {
         Column(
             modifier = Modifier
@@ -2496,7 +2529,7 @@ private fun PoiCulturalStoryCard(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "${formatDistanceLabel(liveDistanceMeters)} (AR <= ${(detail.activationRadiusMeters + 20).toInt()}m)",
+                            text = formatDistanceLabel(liveDistanceMeters),
                             fontSize = 11.5.sp,
                             color = if (isArUnlocked) BrandColors.Terracotta else BrandColors.MutedText,
                             fontWeight = FontWeight.SemiBold
@@ -2506,13 +2539,13 @@ private fun PoiCulturalStoryCard(
                     Text(
                         text = detail.title,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 19.sp,
+                        style = MaterialTheme.typography.headlineSmall,
                         color = BrandColors.Text
                     )
                 }
 
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
+                    Icon(Icons.Default.Close, contentDescription = if (isEn) "Close place details" else "Đóng chi tiết địa điểm")
                 }
             }
 
@@ -2542,39 +2575,38 @@ private fun PoiCulturalStoryCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             // Primary actions: open AR when available or request directions to the pin.
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = onOpenArCamera,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isArUnlocked) BrandColors.Terracotta else BrandColors.Primary
-                    ),
-                    modifier = Modifier.weight(1f)
+                    onClick = if (isArUnlocked) onOpenArCamera else onDirectionsToPin,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.Default.ViewInAr, contentDescription = null)
+                    Icon(if (isArUnlocked) Icons.Default.ViewInAr else Icons.Default.Directions, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (isArUnlocked) {
-                            if (isEn) "Open 360° AR Camera" else "Mở Camera Thực tế ảo AR"
+                            if (isEn) "Open AR camera" else "Mở camera AR"
                         } else {
-                            if (isEn) "AR Locked (${formatDistanceLabel(liveDistanceMeters)})" else "Chưa vào vùng AR (${formatDistanceLabel(liveDistanceMeters)})"
+                            if (isEn) "Directions" else "Chỉ đường"
                         },
                         fontWeight = FontWeight.Bold
                     )
                 }
 
                 OutlinedButton(
-                    onClick = onDirectionsToPin,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    onClick = if (isArUnlocked) onDirectionsToPin else onOpenArCamera,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.Default.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(if (isArUnlocked) Icons.Default.Directions else Icons.Default.ViewInAr, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isEn) "Directions" else "Dẫn đường đến Pin",
-                        fontSize = 11.sp
+                        text = if (isArUnlocked) {
+                            if (isEn) "Directions" else "Chỉ đường"
+                        } else {
+                            if (isEn) "AR availability" else "Điều kiện mở AR"
+                        }
                     )
                 }
             }
@@ -2582,18 +2614,19 @@ private fun PoiCulturalStoryCard(
             Spacer(modifier = Modifier.height(12.dp))
 
             // Cultural Story Content
-            Text(
-                text = detail.shortSummary,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
-                color = BrandColors.Text
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
+            if (detail.shortSummary.isNotBlank() && detail.shortSummary.trim() != detail.culturalStoryMarkdown.trim()) {
+                Text(
+                    text = detail.shortSummary,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = BrandColors.Text
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
 
             Text(
                 text = detail.culturalStoryMarkdown,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 color = BrandColors.MutedText
             )
 
@@ -2621,19 +2654,18 @@ private fun PoiCulturalStoryCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             // Highlighted Community Photos Carousel
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = if (isEn) {
-                        "Highlighted Community Photos (${communityPhotos.size})"
+                        "Community photos (${communityPhotos.size})"
                     } else {
-                        "Ảnh Cộng đồng Nổi bật (${communityPhotos.size})"
+                        "Ảnh cộng đồng (${communityPhotos.size})"
                     },
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
+                    style = MaterialTheme.typography.titleMedium
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2756,12 +2788,17 @@ private fun CommunityPhotoTile(
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).clickable { onToggleLikePhoto(photo.id) }
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = if (photo.isLikedByCurrentUser) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = if (isEnglish) "Like photo" else "Thích ảnh",
+                    contentDescription = when {
+                        photo.isLikedByCurrentUser && isEnglish -> "Unlike photo"
+                        photo.isLikedByCurrentUser -> "Bỏ thích ảnh"
+                        isEnglish -> "Like photo"
+                        else -> "Thích ảnh"
+                    },
                     tint = BrandColors.Cream,
                     modifier = Modifier.size(14.dp)
                 )

@@ -8,6 +8,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.GeomagneticField
 import android.location.Location
 import android.os.Handler
 import android.os.Looper
@@ -35,7 +36,10 @@ data class DeviceSpatialPose(
     val azimuthDegrees: Float = 0f, // 0..360 (0=N, 90=E, 180=S, 270=W)
     val courseDegrees: Float = 0f,
     val pitchDegrees: Float = 0f,   // Up/Down camera tilt (-90..+90)
-    val rollDegrees: Float = 0f
+    val rollDegrees: Float = 0f,
+    val magneticCameraHeadingDegrees: Float? = null,
+    val magneticDeclinationDegrees: Float = 0f,
+    val cameraHeadingSampleNanos: Long = 0L
 ) {
     val locationFixAgeMillis: Long
         get() {
@@ -50,6 +54,18 @@ data class DeviceSpatialPose(
 
     val hasFreshGpsFix: Boolean
         get() = hasLiveGpsFix && locationFixAgeMillis <= 30_000L
+
+    val hasArLocationFix: Boolean
+        get() = !isSimulatedLocation && locationFixAgeMillis <= 10_000L && accuracyMeters in 0.01f..15f
+
+    val trueCameraHeadingDegrees: Float?
+        get() {
+            val heading = magneticCameraHeadingDegrees ?: return null
+            val ageNanos = SystemClock.elapsedRealtimeNanos() - cameraHeadingSampleNanos
+            return if (ageNanos in 0L..500_000_000L) {
+                (heading + magneticDeclinationDegrees + 360f) % 360f
+            } else null
+        }
 
     companion object {
         // Default initial coordinates: Notre-Dame Cathedral / Central Post Office Saigon
@@ -264,7 +280,13 @@ class LocationAndOrientationTracker(context: Context) : SensorEventListener {
             latitude = loc.latitude,
             longitude = loc.longitude,
             altitudeMeters = if (loc.hasAltitude()) loc.altitude else 5.0,
-            accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else 10.0f,
+            accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else Float.POSITIVE_INFINITY,
+            magneticDeclinationDegrees = GeomagneticField(
+                loc.latitude.toFloat(),
+                loc.longitude.toFloat(),
+                if (loc.hasAltitude()) loc.altitude.toFloat() else 0f,
+                loc.time.takeIf { it > 0L } ?: System.currentTimeMillis()
+            ).declination,
             hasLiveGpsFix = true,
             locationFixTimeMillis = loc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
             locationFixElapsedRealtimeNanos = fixElapsedRealtimeNanos,
@@ -327,6 +349,17 @@ class LocationAndOrientationTracker(context: Context) : SensorEventListener {
         if (event?.sensor?.type != Sensor.TYPE_ROTATION_VECTOR) return
 
         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+        // The rear camera looks along -Z in device space. Project that axis onto
+        // the magnetic east/north plane so roll does not affect its azimuth.
+        val cameraEast = -rotationMatrix[2]
+        val cameraNorth = -rotationMatrix[5]
+        val headingErrorRadians = event.values.getOrNull(4)
+        val reliableCameraHeading = event.accuracy >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM &&
+            cameraEast * cameraEast + cameraNorth * cameraNorth >= 0.25f &&
+            (headingErrorRadians == null || headingErrorRadians < 0f || headingErrorRadians <= 0.35f)
+        val magneticCameraHeading = if (reliableCameraHeading) {
+            ((Math.toDegrees(atan2(cameraEast.toDouble(), cameraNorth.toDouble())) + 360.0) % 360.0).toFloat()
+        } else null
         // Remap coordinate system for upright portrait camera holding posture (X -> X, Z -> Y)
         SensorManager.remapCoordinateSystem(
             rotationMatrix,
@@ -349,7 +382,9 @@ class LocationAndOrientationTracker(context: Context) : SensorEventListener {
             azimuthDegrees = smoothedAzimuth,
             courseDegrees = if (prev.speedMetersPerSecond < 0.8f) smoothedAzimuth else prev.courseDegrees,
             pitchDegrees = smoothedPitch,
-            rollDegrees = rawRollDeg
+            rollDegrees = rawRollDeg,
+            magneticCameraHeadingDegrees = magneticCameraHeading,
+            cameraHeadingSampleNanos = event.timestamp
         )
     }
 
